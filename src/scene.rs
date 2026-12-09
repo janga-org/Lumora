@@ -220,7 +220,8 @@ pub fn build(inp: &SceneInput) -> Frame {
             }
         }
         // "+" and "≡" buttons
-        for (btn, plus) in [(mux.layout.new_tab_button, true), (mux.layout.menu_button, false)] {
+        let menu_icon = if cfg!(target_os = "linux") { None } else { mux.layout.menu_button };
+        for (btn, plus) in [(mux.layout.new_tab_button, true), (menu_icon, false)] {
             let Some(b) = btn else { continue };
             let s = (b.h as f32 * 0.62) as i32;
             let inner = Rect { x: b.x + (b.w - s) / 2, y: b.y + (b.h - s) / 2, w: s, h: s };
@@ -238,6 +239,19 @@ pub fn build(inp: &SceneInput) -> Frame {
                 for k in -1..=1 {
                     f.top_quad(Rect { x: cx - l / 2, y: cy - t / 2 + k * l * 2 / 5, w: l, h: t }, c, t as f32 / 2.0);
                 }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        for (button, label) in [(mux.layout.edit_button, "Edit"), (mux.layout.menu_button, "Menu")] {
+            use unicode_width::UnicodeWidthStr;
+
+            if let Some(b) = button {
+                let label = crate::i18n::t(label);
+                let label_x = b.x + (b.w - label.width() as i32 * cw) / 2;
+                if hover(b) {
+                    f.quad(b, alpha(pal.fg, 34), 5.0 * sc);
+                }
+                push_label(&mut f, label, label_x, b.y + (b.h - ch) / 2, cw, (b.w / cw) as usize, rgba(pal.fg), false);
             }
         }
         // window buttons drawn by Lumora (Linux "lumora" decorations)

@@ -529,6 +529,8 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
                         b'?' => core.action(Action::Manual),
                         b'i' => core.action(Action::About),
                         b'm' => core.action(Action::Menu),
+                        b'y' => core.action(Action::Copy),
+                        b'v' => core.action(Action::Paste),
                         b'q' => core.action(Action::Quit),
                         0x1b if rest.len() >= 3 && (rest[1] == b'[' || rest[1] == b'O') => {
                             used = 3;

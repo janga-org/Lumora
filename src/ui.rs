@@ -504,6 +504,13 @@ impl Ui {
                         p.status.clear();
                         return UiResult::Changed(a);
                     }
+                    Key::Named(Named::PageUp | Named::PageDown) if cfg!(target_os = "linux") && f[p.sel] == Field::Font => {
+                        let d = if matches!(k, Key::Named(Named::PageUp)) { -20 } else { 20 };
+                        let a = change(cfg, Field::Font, d, &p.families);
+                        p.dirty = true;
+                        p.status.clear();
+                        return UiResult::Changed(a);
+                    }
                     Key::Char('s') => return UiResult::Cmd(Cmd::SaveConfig),
                     _ => {}
                 }
@@ -923,18 +930,17 @@ fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
             if families.is_empty() {
                 return Apply::Other;
             }
-            let cur = cfg.font_family.first().and_then(|f| families.iter().position(|x| x == f));
+            let cur = cfg.font_family.first().and_then(|f| families.iter().position(|x| x.eq_ignore_ascii_case(f)));
             let next = match cur {
                 Some(i) => cycle(families.len(), i, d),
-                None => if d > 0 { 0 } else { families.len() - 1 },
+                None => cycle(families.len(), if d > 0 { families.len() - 1 } else { 0 }, d),
             };
             let fam = families[next].clone();
-            cfg.font_family.retain(|f| *f != fam);
-            if cfg.font_family.is_empty() {
-                cfg.font_family.push(fam);
-            } else {
-                cfg.font_family[0] = fam;
+            if !cfg.font_family.is_empty() {
+                cfg.font_family.remove(0);
             }
+            cfg.font_family.retain(|f| !f.eq_ignore_ascii_case(&fam));
+            cfg.font_family.insert(0, fam);
             Apply::Fonts
         }
         Field::FontSize => {
@@ -1211,6 +1217,9 @@ mod tests {
         assert_eq!(c.font_family, vec!["A".to_string()]);
         change(&mut c, Field::Font, 1, &fams);
         assert_eq!(c.font_family, vec!["B".to_string()]);
+        c.font_family = vec!["A".into(), "B".into(), "C".into()];
+        change(&mut c, Field::Font, 1, &fams);
+        assert_eq!(c.font_family, vec!["B".to_string(), "C".to_string()]);
         assert_eq!(change(&mut c, Field::Renderer, 1, &[]), Apply::Restart);
         assert_eq!(c.renderer, "gpu");
     }

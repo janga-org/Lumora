@@ -243,6 +243,8 @@ pub fn default_bindings() -> Vec<Binding> {
             ("ctrl+shift+down", "focus_down"),
             ("ctrl+shift+c", "copy"),
             ("ctrl+shift+v", "paste"),
+            ("ctrl+insert", "copy"),
+            ("shift+insert", "paste"),
             ("ctrl+=", "font_bigger"),
             ("ctrl+shift+=", "font_bigger"),
             ("ctrl+-", "font_smaller"),

@@ -64,7 +64,7 @@ While dragging, the drop position is previewed as a highlighted rectangle. Dropp
 | Focus pane in a direction | ⌘⌥ arrows | Ctrl+Shift+arrows |
 | Move pane to a new tab | ⌘⇧T | Ctrl+Shift+N |
 | Merge tab with its neighbour | ⌘⇧M | Ctrl+Shift+M |
-| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
+| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V, Ctrl+Insert / Shift+Insert, or the Edit menu |
 | Select all | ⌘A | Ctrl+Shift+A |
 | Font bigger / smaller / reset | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Scroll a page | ⇧PgUp / ⇧PgDn | same |
@@ -79,6 +79,8 @@ Shortcuts follow key positions (US layout), so they work with any input source, 
 
 ## 5. Menus
 
+On Linux, the tab bar has **Menu** and **Edit** buttons. In framebuffer mode, Ctrl+B then Y copies the selection and Ctrl+B then V pastes from Lumora's clipboard.
+
 - **macOS menu bar**: Lumora (about, preferences, edit/reload configuration, hide, quit) · Shell (new tab, splits, move to new tab, merge, close) · Edit (copy, paste, select all, clear scrollback) · View (font size, full screen) · Window · Help (manual).
 - **≡ menu / right-click menus** look the same on macOS, Linux and the framebuffer. Pick with the mouse, or with ↑↓ and Enter; Esc closes.
 
@@ -89,8 +91,8 @@ Open with ⌘, (Linux Ctrl+Shift+,) or "Preferences…" in a menu. Changes apply
 | Item | Values |
 | --- | --- |
 | Color theme | Lumora Dark · Lumora Light · Midnight · Ember · Forest · Paper |
-| Font | Installed monospaced fonts (Korean falls back to D2Coding, Apple SD Gothic Neo, Noto CJK automatically) |
-| Font size · line height · padding | −/＋ |
+| Font | Installed font families on Linux, including proportional fonts, or installed monospaced families on macOS. Use Page Up/Down to move through the Linux list. |
+| Font size · line height · padding | −/＋. Linux starts at 12 pt with an 80×24 grid by default and limits the opening window to 80% of the display. |
 | Cursor shape | block · bar · underline |
 | Scrollback lines | 1,000 to 100,000 |
 | Bold text in bright colors | on / off |
@@ -98,6 +100,8 @@ Open with ⌘, (Linux Ctrl+Shift+,) or "Preferences…" in a menu. Changes apply
 | Option as Alt (macOS) | left · right · both · none (after restart) |
 | Renderer | auto (GPU, else CPU) · GPU · CPU (after restart) |
 | Window decorations | auto · system title bar · Lumora tab bar (after restart) |
+
+On the Orange Pi RV2, automatic mode uses CPU rendering to avoid a crash in the board's PowerVR driver.
 
 Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration file (opens `$EDITOR` in a new tab), defaults, close, save.
 

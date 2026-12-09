@@ -43,6 +43,7 @@ pub struct Fonts {
     /// regular, bold, italic, bold-italic
     styles: [usize; 4],
     synth_bold: [bool; 4],
+    primary_monospaced: bool,
     fallbacks: Vec<Fallback>,
     /// Face index inside the font file, per loaded font (for shaping).
     face_index: Vec<u32>,
@@ -146,9 +147,15 @@ impl Fonts {
         let mut styles = [0usize; 4];
         let mut synth_bold = [false; 4];
         let mut primary_family = None;
+        let mut primary_monospaced = true;
         for fam in &families {
             if let Some(id) = query(&db, fam, false, false) {
                 if let Some((f, ix)) = load_face(&db, id) {
+                    // Symbol and emoji faces can supplement text without supplying its grid metrics.
+                    if f.glyph_id('0').0 == 0 || f.glyph_id('M').0 == 0 || is_color_family(&db, id) {
+                        continue;
+                    }
+                    primary_monospaced = db.face(id).is_some_and(|face| face.monospaced);
                     fonts.push(f);
                     face_index.push(ix);
                     primary_family = Some(fam.clone());
@@ -163,7 +170,10 @@ impl Fonts {
             let (f, ix) = load_face(&db, id).ok_or("cannot load font")?;
             fonts.push(f);
             face_index.push(ix);
-            family = db.face(id).and_then(|f| f.families.first().map(|n| n.0.clone())).unwrap_or_default();
+            if let Some(face) = db.face(id) {
+                primary_monospaced = face.monospaced;
+                family = face.families.first().map(|n| n.0.clone()).unwrap_or_default();
+            }
         }
         if let Some(fam) = &primary_family {
             for (i, (b, it)) in [(true, false), (false, true), (true, true)].into_iter().enumerate() {
@@ -190,9 +200,9 @@ impl Fonts {
         }
 
         let mut seen = std::collections::HashSet::new();
-        let fallbacks = fallback_names()
-            .iter()
-            .filter(|f| primary_family.as_deref() != Some(**f))
+        let fallbacks = user_families.iter().map(String::as_str)
+            .chain(fallback_names())
+            .filter(|f| !f.eq_ignore_ascii_case(&family))
             .filter_map(|f| query(&db, f, false, false))
             .filter(|id| seen.insert(*id))
             .map(|id| Fallback { id, loaded: None })
@@ -203,6 +213,7 @@ impl Fonts {
             fonts,
             styles,
             synth_bold,
+            primary_monospaced,
             fallbacks,
             color: vec![false; face_index.len()],
             face_index,
@@ -222,12 +233,15 @@ impl Fonts {
         Ok(me)
     }
 
-    /// Installed monospaced font families, sorted.
-    pub fn monospace_families(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.db.faces().filter(|f| f.monospaced).filter_map(|f| f.families.first().map(|n| n.0.clone())).collect();
-        v.sort_by_key(|s| s.to_lowercase());
-        v.dedup();
-        v
+    /// Installed font families, sorted for the preferences picker.
+    pub fn installed_families(&self) -> Vec<String> {
+        let mut families: Vec<String> = self.db.faces()
+            .filter(|face| cfg!(target_os = "linux") || face.monospaced)
+            .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
+            .collect();
+        families.sort_by_cached_key(|name| name.to_lowercase());
+        families.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        families
     }
 
     pub fn set_size(&mut self, px: f32) {
@@ -297,6 +311,9 @@ impl Fonts {
     /// ligatures change anything: one entry per char, 0 = draw the char
     /// itself, u16::MAX = covered by a ligature on an earlier char.
     pub fn ligatures(&mut self, run: &str, bold: bool, italic: bool) -> Option<Vec<u16>> {
+        if !self.primary_monospaced {
+            return None;
+        }
         let slot = bold as usize + 2 * italic as usize;
         let fi = self.styles[slot];
         let key = (run.to_string(), fi);
@@ -402,15 +419,17 @@ impl Fonts {
         let cells = c.width().unwrap_or(1).clamp(1, 2) as f32;
         let target = self.cell_w as f32 * cells;
         let mut adv = font.as_scaled(scale).h_advance(gid);
-        // Shrink glyphs that would overflow their cells (wide fallback fonts).
-        if adv > target * 1.05 && adv > 0.0 {
-            let k = target / adv;
-            scale.x *= k;
-            scale.y *= k;
-            adv *= k;
+        let is_fallback = fi != self.styles[slot] && fi != primary;
+        if adv > target * 1.05 {
+            let fit = target / adv;
+            scale.x *= fit;
+            if is_fallback || self.primary_monospaced {
+                scale.y *= fit;
+            }
+            adv = target;
         }
-        // Center fallback glyphs horizontally in their cells.
-        let mut dx = if fi != self.styles[slot] && fi != primary { ((target - adv) / 2.0).max(0.0).round() } else { 0.0 };
+        // Keep proportional letters centered on the same terminal grid.
+        let mut dx = if is_fallback || !self.primary_monospaced { ((target - adv) / 2.0).max(0.0).round() } else { 0.0 };
         if c.width() == Some(0) {
             // Combining mark drawn at its base cell: zero-advance marks hang
             // left of their origin, so put the origin at the cell's end.
@@ -581,6 +600,22 @@ mod tests {
         let row: Vec<u8> = (0..10).map(|x| g.data[(10 * 10 + x) as usize]).collect();
         assert!(row.iter().all(|&v| v == 255));
         assert!(boxdraw('a', 10, 20).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proportional_system_family_can_be_selected() {
+        let fonts = Fonts::new(&[], 12.0, 1.15).expect("default fonts");
+        let family = fonts.db.faces().filter(|face| !face.monospaced)
+            .filter_map(|face| face.families.first().map(|(name, _)| name))
+            .find(|name| matches!(name.as_str(), "DejaVu Sans" | "Liberation Sans" | "Noto Sans"));
+        if let Some(family) = family {
+            assert!(fonts.installed_families().contains(family));
+            let mut fonts = Fonts::new(&[family.clone()], 12.0, 1.15).unwrap();
+            assert_eq!(&fonts.family, family);
+            assert!(!fonts.primary_monospaced);
+            assert!(fonts.glyph(GlyphKey { c: 'W', bold: false, italic: false, gid: 0 }).is_some());
+        }
     }
 
     #[test]

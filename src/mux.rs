@@ -281,6 +281,7 @@ pub struct Layout {
     /// "+" (new tab) and "≡" (menu) buttons in the tab bar.
     pub new_tab_button: Option<Rect>,
     pub menu_button: Option<Rect>,
+    pub edit_button: Option<Rect>,
     pub window_buttons: Vec<(Rect, WinButton)>,
 }
 
@@ -645,16 +646,22 @@ impl Mux {
                     layout.window_buttons.push((Rect { x: right + k as i32 * bw, y: 0, w: bw, h: btn }, kind));
                 }
             }
-            // room for the "+" and "≡" buttons on the right
-            let avail = right - left - btn * 2;
+            let menu_w = if cfg!(target_os = "linux") { btn.max(m.cell_w * 7) } else { btn };
+            let edit_w = if cfg!(target_os = "linux") { btn.max(m.cell_w * 6) } else { 0 };
+            let menu_x = right - menu_w;
+            let edit_x = menu_x - edit_w;
+            let avail = edit_x - left - btn;
             let max_w = m.cell_w * 28;
             let tw = (avail / n).min(max_w).max(m.cell_w * 6);
             for i in 0..self.tabs.len() {
                 layout.tabs.push((Rect { x: left + i as i32 * tw, y: 0, w: tw, h: m.tab_bar_h }, i));
             }
-            let plus_x = (left + n * tw).min(right - btn * 2);
+            let plus_x = (left + n * tw).min(edit_x - btn);
             layout.new_tab_button = Some(Rect { x: plus_x, y: 0, w: btn, h: btn });
-            layout.menu_button = Some(Rect { x: right - btn, y: 0, w: btn, h: btn });
+            layout.menu_button = Some(Rect { x: menu_x, y: 0, w: menu_w, h: btn });
+            if edit_w > 0 {
+                layout.edit_button = Some(Rect { x: edit_x, y: 0, w: edit_w, h: btn });
+            }
         }
         if let Some(tab) = self.tabs.get(self.active_tab) {
             let area = Rect { x: 0, y: top, w: m.width, h: (m.height - top).max(1) };

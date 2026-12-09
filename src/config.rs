@@ -181,14 +181,14 @@ impl Default for Config {
             language: "en".into(),
             theme: "lumora-dark".into(),
             font_family: Vec::new(),
-            font_size: 14.0,
+            font_size: if cfg!(target_os = "linux") { 12.0 } else { 14.0 },
             line_height: 1.15,
             shell: None,
             shell_args: Vec::new(),
             scrollback_lines: 10_000,
             padding: 6,
-            initial_cols: 100,
-            initial_rows: 30,
+            initial_cols: if cfg!(target_os = "linux") { 80 } else { 100 },
+            initial_rows: if cfg!(target_os = "linux") { 24 } else { 30 },
             renderer: "auto".into(),
             bold_is_bright: true,
             macos_option_as_alt: "left".into(),
@@ -260,20 +260,28 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
-pub const DEFAULT_CONFIG: &str = r##"# Lumora configuration — ~/.config/lumora/lumora.toml
+pub fn default_config_text() -> String {
+    let defaults = Config::default();
+    DEFAULT_CONFIG
+        .replace("@FONT_SIZE@", &format!("{:.1}", defaults.font_size))
+        .replace("@INITIAL_COLS@", &defaults.initial_cols.to_string())
+        .replace("@INITIAL_ROWS@", &defaults.initial_rows.to_string())
+}
+
+const DEFAULT_CONFIG: &str = r##"# Lumora configuration — ~/.config/lumora/lumora.toml
 # Every key is optional; remove what you do not need.
 
 language = "en"           # en | zh | ja | vi | ko | auto (system locale)
 
 # font_family = ["JetBrains Mono", "D2Coding"]   # tried first, system fallbacks follow
-font_size = 14.0          # points (logical pixels)
+font_size = @FONT_SIZE@          # points
 line_height = 1.15
 # shell = "/bin/zsh"      # default: your login shell
 # shell_args = []
 scrollback_lines = 10000
 padding = 6
-initial_cols = 100
-initial_rows = 30
+initial_cols = @INITIAL_COLS@
+initial_rows = @INITIAL_ROWS@
 renderer = "auto"         # auto = GPU, falls back to CPU; or "gpu" / "cpu"
 bold_is_bright = true
 macos_option_as_alt = "left"   # none | left | right | both
@@ -321,7 +329,9 @@ mod tests {
 
     #[test]
     fn default_config_parses() {
-        let c: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        let c: Config = toml::from_str(&default_config_text()).unwrap();
+        let defaults = Config::default();
+        assert_eq!((c.font_size, c.initial_cols, c.initial_rows), (defaults.font_size, defaults.initial_cols, defaults.initial_rows));
         assert_eq!(c.colors().palette.len(), 16);
         assert_eq!(c.renderer, "auto");
     }

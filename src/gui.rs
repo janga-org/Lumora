@@ -107,13 +107,18 @@ impl WinState {
             }
             if let Some(text) = out.copy {
                 if let Some(cb) = &mut self.clipboard {
-                    let _ = cb.set_text(text);
+                    if let Err(error) = cb.set_text(text) {
+                        log::warn!("could not copy text: {error}");
+                    }
                 }
             }
             if out.paste {
-                let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
-                if let Some(t) = text {
-                    self.core.paste(&t);
+                if let Some(cb) = &mut self.clipboard {
+                    match cb.get_text() {
+                        Ok(text) => self.core.paste(&text),
+                        Err(arboard::Error::ContentNotAvailable) => {}
+                        Err(error) => log::warn!("could not paste text: {error}"),
+                    }
                 }
             }
             if out.drag_window {
@@ -249,6 +254,14 @@ impl App {
         let bar = (probe.cell_h as f64 + 14.0).max(32.0);
         let size = LogicalSize::new(probe.cell_w as f64 * cfg.initial_cols as f64 + pad * 2.0, probe.cell_h as f64 * cfg.initial_rows as f64 + pad * 2.0 + bar);
         drop(probe);
+        #[cfg(target_os = "linux")]
+        let size = if let Some(monitor) = el.primary_monitor().or_else(|| el.available_monitors().next()) {
+            let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            // Leave room for desktop panels and window decorations, even with a saved large grid.
+            LogicalSize::new(size.width.min(screen.width * 0.8), size.height.min(screen.height * 0.8))
+        } else {
+            size
+        };
         let deco = cfg.window_decorations.as_str();
         let integrated = cfg!(target_os = "macos") && deco != "system";
         let own_decorations = !cfg!(target_os = "macos") && deco == "lumora";
@@ -292,7 +305,8 @@ impl App {
         };
         let mut core = Core::new(cfg.clone(), self.launch.program.clone(), self.launch.args.clone(), self.wake_fn(), geom)?;
         core.renderer_info = renderer.info();
-        let mut st = WinState { window, renderer, core, mods: ModifiersState::empty(), clipboard: arboard::Clipboard::new().ok(), last_title: String::new(), ime: true, own_decorations, integrated, menus_dirty: false };
+        let clipboard = arboard::Clipboard::new().map_err(|error| log::warn!("could not open the system clipboard: {error}")).ok();
+        let mut st = WinState { window, renderer, core, mods: ModifiersState::empty(), clipboard, last_title: String::new(), ime: true, own_decorations, integrated, menus_dirty: false };
         let g = st.geom();
         st.core.set_geom(g);
         Ok(st)
@@ -307,7 +321,7 @@ impl App {
             _ => None,
         }
         .or_else(|| match ev.key_without_modifiers() {
-            WKey::Character(s) => s.chars().next().filter(|c| c.is_ascii()).map(|c| Key::Char(c.to_ascii_lowercase())),
+            WKey::Character(s) => s.chars().next().filter(|c| c.is_ascii_graphic()).map(|c| Key::Char(c.to_ascii_lowercase())),
             _ => None,
         })
         // Non-Latin input sources (e.g. Korean): fall back to the physical key.

@@ -541,7 +541,7 @@ impl Core {
                 Ok(())
             }
             Action::Preferences => {
-                let fams = self.fonts.monospace_families();
+                let fams = self.fonts.installed_families();
                 let cur = self.fonts.family.clone();
                 self.ui.open_prefs(fams, &cur);
                 Ok(())
@@ -833,18 +833,26 @@ impl Core {
         v
     }
 
-    fn pane_menu_base(&self) -> Vec<MenuItem> {
-        let multi_pane = self.mux.tabs.get(self.mux.active_tab).map(|t| t.panes().len() > 1).unwrap_or(false);
+    fn edit_menu(&self) -> Vec<MenuItem> {
         let has_sel = self.mux.active_pane_id().and_then(|id| self.mux.panes.get(&id)).and_then(|p| p.selection).is_some();
-        let mut v = vec![
+        vec![
             if has_sel { self.item("Copy", Action::Copy) } else { MenuItem::disabled(t("Copy")) },
             self.item("Paste", Action::Paste),
             self.item("Select All", Action::SelectAll),
             self.item("Find…", Action::Find),
             MenuItem::sep(),
+            self.item("Clear Scrollback", Action::ClearScrollback),
+        ]
+    }
+
+    fn pane_menu_base(&self) -> Vec<MenuItem> {
+        let multi_pane = self.mux.tabs.get(self.mux.active_tab).map(|t| t.panes().len() > 1).unwrap_or(false);
+        let mut v = self.edit_menu();
+        v.extend([
+            MenuItem::sep(),
             self.item("Split Left/Right", Action::SplitHorizontal),
             self.item("Split Top/Bottom", Action::SplitVertical),
-        ];
+        ]);
         if multi_pane {
             v.push(self.item("Move Pane to New Tab", Action::DetachPane));
         }
@@ -938,6 +946,10 @@ impl Core {
         if let Some(b) = layout.menu_button.filter(|b| b.contains(x, y)) {
             let items = self.main_menu();
             self.ui.open_menu(b.x + b.w, b.y + b.h, items);
+            return;
+        }
+        if let Some(b) = layout.edit_button.filter(|b| b.contains(x, y)) {
+            self.ui.open_menu(b.x, b.y + b.h, self.edit_menu());
             return;
         }
         if let Some(&(r, i)) = layout.tabs.iter().find(|(r, _)| r.contains(x, y)) {
@@ -1216,6 +1228,9 @@ impl Core {
         if l.menu_button.map(|b| b.contains(x, y)).unwrap_or(false) {
             return 3;
         }
+        if l.edit_button.map(|b| b.contains(x, y)).unwrap_or(false) {
+            return 4;
+        }
         if let Some(i) = l.window_buttons.iter().position(|(r, _)| r.contains(x, y)) {
             return 10 + i as u64;
         }
@@ -1236,6 +1251,7 @@ impl Core {
             let on_button = l.tabs.iter().any(|(r, _)| r.contains(x, y))
                 || l.new_tab_button.map(|b| b.contains(x, y)).unwrap_or(false)
                 || l.menu_button.map(|b| b.contains(x, y)).unwrap_or(false)
+                || l.edit_button.map(|b| b.contains(x, y)).unwrap_or(false)
                 || l.window_buttons.iter().any(|(r, _)| r.contains(x, y));
             if on_button { Pointer::Hand } else { Pointer::Default }
         } else if self.mux.hit(x, y).is_some() {

@@ -53,7 +53,7 @@ fn main() {
                 return;
             }
             "--print-config" => {
-                print!("{}", config::DEFAULT_CONFIG);
+                print!("{}", config::default_config_text());
                 return;
             }
             "--config" => config_path = args.next().map(PathBuf::from),
