@@ -1,6 +1,6 @@
 <p align="center"><img src="packaging/icon.png" width="128" alt="Lumora"></p>
 
-[English](README.md) · [한국어](README.ko.md)
+[English](README.md) · [中文](README.zh.md) · [日本語](README.ja.md) · [Tiếng Việt](README.vi.md) · [한국어](README.ko.md)
 
 # Lumora
 
