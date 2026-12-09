@@ -143,36 +143,84 @@ pub fn open_link(url: &str) {
         return;
     }
     let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let r = std::process::Command::new(prog)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Err(e) = r {
-        log::warn!("{}: {}", prog, e);
+    let mut cmd = std::process::Command::new(prog);
+    if url.to_ascii_lowercase().starts_with("file://") {
+        // A file link may point at a script or an app, and the text shown for
+        // an OSC 8 link need not match it: show the file in its folder instead
+        // of opening it.
+        let Some(path) = file_url_path(url) else {
+            log::warn!("refusing to open link: {:?}", url);
+            return;
+        };
+        if path.is_dir() {
+            cmd.arg(&path);
+        } else if cfg!(target_os = "macos") {
+            cmd.arg("-R").arg(&path);
+        } else {
+            match path.parent() {
+                Some(dir) => cmd.arg(dir),
+                None => return,
+            };
+        }
+    } else {
+        cmd.arg(url);
+    }
+    spawn_detached(cmd, prog);
+}
+
+/// The local path of a `file://` URL (host empty or localhost), percent-decoded.
+fn file_url_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = &url[7..];
+    let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let raw = rest[slash..].split(['?', '#']).next()?.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    let p = std::path::PathBuf::from(std::ffi::OsString::from_vec(out));
+    p.is_absolute().then_some(p)
+}
+
+/// Start a helper program without a terminal and reap it from a thread, so
+/// finished helpers do not stay behind as zombies.
+fn spawn_detached(mut cmd: std::process::Command, what: &str) {
+    let r = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    match r {
+        Ok(mut child) => {
+            let _ = std::thread::Builder::new().name("reap".into()).spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::warn!("{}: {}", what, e),
     }
 }
 
 /// Show a desktop notification (OSC 9 / 777). Text is passed as arguments,
 /// never through a shell.
 fn notify(title: &str, body: &str) {
-    let r = if cfg!(target_os = "macos") {
-        std::process::Command::new("osascript")
-            .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
+    let cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body]);
+        c
     } else {
-        std::process::Command::new("notify-send")
-            .args(["--app-name=Lumora", "--", title, body])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
+        let mut c = std::process::Command::new("notify-send");
+        c.args(["--app-name=Lumora", "--", title, body]);
+        c
     };
-    if let Err(e) = r {
-        log::info!("notification: {}", e);
-    }
+    spawn_detached(cmd, "notification");
 }
 
 /// Font work the scene cannot do: color emoji become images and runs of
@@ -1416,5 +1464,21 @@ impl Core {
 
     pub fn title(&self) -> String {
         self.mux.active_pane_id().and_then(|id| self.mux.panes.get(&id)).map(|p| p.title()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_url_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn file_links() {
+        assert_eq!(file_url_path("file:///tmp/a%20b.txt"), Some(PathBuf::from("/tmp/a b.txt")));
+        assert_eq!(file_url_path("file://localhost/etc/hosts#x"), Some(PathBuf::from("/etc/hosts")));
+        assert_eq!(file_url_path("file://other-host/etc/hosts"), None);
+        assert_eq!(file_url_path("file://"), None);
+        assert_eq!(file_url_path("file:///bad%zz"), None);
+        assert_eq!(file_url_path("file:///end%2"), Some(PathBuf::from("/end%2")));
     }
 }

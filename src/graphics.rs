@@ -262,6 +262,40 @@ pub struct KittyState {
     pub chunk: Option<(KittyCmd, Vec<u8>)>,
     /// Animated images (frame 1 is the image itself).
     pub anims: HashMap<u32, Anim>,
+    /// Stored image ids, oldest first (for eviction).
+    pub order: std::collections::VecDeque<u32>,
+}
+
+impl KittyState {
+    pub fn store(&mut self, id: u32, img: Arc<ImageData>) {
+        self.images.insert(id, img);
+        self.order.retain(|&x| x != id);
+        self.order.push_back(id);
+    }
+
+    pub fn forget(&mut self, id: u32) {
+        self.images.remove(&id);
+        self.anims.remove(&id);
+        self.order.retain(|&x| x != id);
+    }
+
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.anims.clear();
+        self.order.clear();
+    }
+
+    /// Drop the oldest stored image and its animation; false when none is left.
+    pub fn evict_oldest(&mut self) -> bool {
+        match self.order.pop_front() {
+            Some(id) => {
+                self.images.remove(&id);
+                self.anims.remove(&id);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// A Kitty animation: frames with their gaps, and the playback state.

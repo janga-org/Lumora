@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::pty::Pty;
@@ -49,11 +49,53 @@ impl Selection {
     }
 }
 
+/// Writes to the pty from its own thread, so neither the UI nor the reader
+/// waits for a program that is not reading its input.
+#[derive(Clone)]
+struct PtyWriter {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+}
+
+/// Most bytes waiting for the program: replies beyond it are dropped, typed and
+/// pasted text up to the larger limit.
+const MAX_QUEUED_REPLIES: usize = 1024 * 1024;
+const MAX_QUEUED_INPUT: usize = 64 * 1024 * 1024;
+
+impl PtyWriter {
+    fn spawn(mut file: File, id: PaneId) -> std::io::Result<PtyWriter> {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let q = queued.clone();
+        std::thread::Builder::new().name(format!("pty-w-{}", id)).spawn(move || {
+            for buf in rx {
+                let ok = file.write_all(&buf).is_ok();
+                q.fetch_sub(buf.len(), Ordering::SeqCst);
+                if !ok {
+                    break;
+                }
+            }
+        })?;
+        Ok(PtyWriter { tx, queued })
+    }
+
+    /// Queue `data` unless more than `limit` bytes are already waiting.
+    fn send(&self, data: &[u8], limit: usize) {
+        if data.is_empty() || self.queued.load(Ordering::SeqCst) + data.len() > limit {
+            return;
+        }
+        self.queued.fetch_add(data.len(), Ordering::SeqCst);
+        if self.tx.send(data.to_vec()).is_err() {
+            self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+        }
+    }
+}
+
 pub struct Pane {
     pub id: PaneId,
     pub term: Arc<Mutex<Terminal>>,
     pty: Pty,
-    writer: File,
+    writer: PtyWriter,
     pub exited: Arc<AtomicBool>,
     pub selection: Option<Selection>,
     /// Outer rectangle (including padding) in physical pixels.
@@ -63,9 +105,7 @@ pub struct Pane {
 
 impl Pane {
     pub fn write(&mut self, data: &[u8]) {
-        if !data.is_empty() {
-            let _ = self.writer.write_all(data);
-        }
+        self.writer.send(data, MAX_QUEUED_INPUT);
     }
 
     /// Paste text, honoring bracketed-paste mode.
@@ -336,7 +376,7 @@ impl Mux {
     fn spawn_program(&mut self, cwd: Option<PathBuf>, program: &str, args: &[String]) -> std::io::Result<PaneId> {
         let m = self.metrics;
         let (cols, rows) = (80u16, 24u16);
-        let (pty, mut child) = Pty::spawn(program, args, cwd.as_deref(), cols, rows, (cols as i32 * m.cell_w) as u16, (rows as i32 * m.cell_h) as u16)?;
+        let (pty, child) = Pty::spawn(program, args, cwd.as_deref(), cols, rows, (cols as i32 * m.cell_w) as u16, (rows as i32 * m.cell_h) as u16)?;
         let id = self.next_id;
         self.next_id += 1;
         let mut term = Terminal::new(cols as usize, rows as usize, self.spawn.scrollback);
@@ -345,8 +385,9 @@ impl Mux {
         let term = Arc::new(Mutex::new(term));
         let exited = Arc::new(AtomicBool::new(false));
         let mut reader = pty.reader()?;
-        let mut replies = pty.writer()?;
-        let writer = pty.writer()?;
+        let writer = PtyWriter::spawn(pty.writer()?, id)?;
+        let reap = pty.reaper();
+        let replies = writer.clone();
         {
             let term = term.clone();
             let exited = exited.clone();
@@ -362,16 +403,14 @@ impl Mux {
                                 t.feed(&buf[..n]);
                                 std::mem::take(&mut t.output)
                             };
-                            if !out.is_empty() {
-                                let _ = replies.write_all(&out);
-                            }
+                            replies.send(&out, MAX_QUEUED_REPLIES);
                             wake();
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     }
                 }
-                let _ = child.wait();
+                reap(child);
                 exited.store(true, Ordering::SeqCst);
                 wake();
             })?;
@@ -746,4 +785,27 @@ mod tests {
         assert_eq!(Side::nearest(r, 50, 95), Side::Bottom);
         assert_eq!(Side::Right.half(r), Rect { x: 50, y: 0, w: 50, h: 100 });
     }
+
+    #[test]
+    fn pty_writer_never_blocks() {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let mut r = unsafe { File::from_raw_fd(fds[0]) };
+        let w = PtyWriter::spawn(unsafe { File::from_raw_fd(fds[1]) }, 0).unwrap();
+        // nobody reads: 10 MB of replies must not block, and only ~1 MB waits
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            w.send(&[b'x'; 10 * 1024], MAX_QUEUED_REPLIES);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert!(w.queued.load(Ordering::SeqCst) <= MAX_QUEUED_REPLIES);
+        // once the program reads, everything queued arrives
+        let want = w.queued.load(Ordering::SeqCst) + 64 * 1024;
+        drop(w);
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        assert!(got.len() <= want && got.len() >= MAX_QUEUED_REPLIES - 10 * 1024);
+    }
+
 }

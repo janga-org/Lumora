@@ -213,6 +213,9 @@ enum StrKind {
 /// Limit for OSC / DCS / APC payloads (inline images can be large).
 const MAX_STRING: usize = 64 * 1024 * 1024;
 const MAX_PLACEMENTS: usize = 512;
+const MAX_KITTY_IMAGES: usize = 256;
+/// Pixel memory for all images of one terminal (stored, animated, shown).
+const MAX_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
 pub struct Terminal {
     pub cols: usize,
@@ -1706,11 +1709,8 @@ impl Terminal {
                     return;
                 }
                 if id != 0 {
-                    self.kitty.images.insert(id, img.clone());
-                    if self.kitty.images.len() > 256 {
-                        let k = *self.kitty.images.keys().next().unwrap();
-                        self.kitty.images.remove(&k);
-                    }
+                    self.kitty.store(id, img.clone());
+                    self.trim_images();
                 }
                 if action == b'T' {
                     self.kitty_place(&cmd, img);
@@ -1730,15 +1730,13 @@ impl Terminal {
                     b'i' | b'I' => {
                         self.placements.retain(|p| p.kitty_id != Some(id));
                         if what == b'I' {
-                            self.kitty.images.remove(&id);
-                            self.kitty.anims.remove(&id);
+                            self.kitty.forget(id);
                         }
                     }
                     _ => {
                         self.placements.retain(|p| p.kitty_id.is_none());
                         if what == b'A' {
-                            self.kitty.images.clear();
-                            self.kitty.anims.clear();
+                            self.kitty.clear();
                         }
                     }
                 }
@@ -1785,6 +1783,7 @@ impl Terminal {
         } else {
             anim.frames.push((img, gap));
         }
+        self.trim_images();
         "OK"
     }
 
@@ -1883,6 +1882,36 @@ impl Terminal {
         self.place_image(img, cols, rows, mode, (id != 0).then_some(id));
     }
 
+    /// Pixel memory held by stored images, animation frames and placements
+    /// (an image shared by several of them counts once).
+    fn image_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0;
+        let mut add = |i: &Arc<ImageData>| {
+            if seen.insert(i.id) {
+                total += i.rgba.len();
+            }
+        };
+        self.kitty.images.values().for_each(&mut add);
+        self.kitty.anims.values().flat_map(|a| a.frames.iter()).for_each(|(i, _)| add(i));
+        self.placements.iter().for_each(|p| add(&p.img));
+        total
+    }
+
+    /// Keep image memory under `MAX_IMAGE_BYTES` and at most `MAX_KITTY_IMAGES`
+    /// stored images: drop the oldest stored image, then the oldest placement.
+    fn trim_images(&mut self) {
+        while self.kitty.images.len() > MAX_KITTY_IMAGES && self.kitty.evict_oldest() {}
+        while self.image_bytes() > MAX_IMAGE_BYTES {
+            if !self.kitty.evict_oldest() {
+                if self.placements.len() <= 1 {
+                    break;
+                }
+                self.placements.remove(0);
+            }
+        }
+    }
+
     fn place_image(&mut self, img: Arc<ImageData>, cols: Option<usize>, rows: Option<usize>, mode: ImageCursor, kitty_id: Option<u32>) {
         let cw = self.cell_w.max(1) as usize;
         let ch = self.cell_h.max(1) as usize;
@@ -1899,6 +1928,7 @@ impl Terminal {
         if self.placements.len() > MAX_PLACEMENTS {
             self.placements.remove(0);
         }
+        self.trim_images();
         match mode {
             ImageCursor::Stay => {}
             ImageCursor::AfterImage => {
@@ -2128,6 +2158,30 @@ mod tests {
         // stop
         t.feed(b"\x1b_Ga=a,i=7,s=1\x1b\\");
         assert_eq!(t.tick(later + std::time::Duration::from_secs(1)), (false, None));
+    }
+
+    #[test]
+    fn kitty_image_memory_is_bounded() {
+        let b64 = |v: &[u8]| base64::engine::general_purpose::STANDARD.encode(v);
+        let mut t = Terminal::new(10, 5, 10);
+        // many small stored images: the oldest go first
+        for i in 1..=300u32 {
+            t.feed(format!("\x1b_Ga=t,f=32,s=1,v=1,i={};{}\x1b\\", i, b64(&[1, 2, 3, 255])).as_bytes());
+        }
+        assert_eq!(t.kitty.images.len(), MAX_KITTY_IMAGES);
+        assert!(!t.kitty.images.contains_key(&1) && t.kitty.images.contains_key(&300));
+        // an animation goes with its image
+        t.feed(format!("\x1b_Ga=f,f=32,s=1,v=1,i=60;{}\x1b\\", b64(&[0, 0, 255, 255])).as_bytes());
+        assert!(t.kitty.anims.contains_key(&60));
+        t.feed(b"\x1b_Ga=d,d=I,i=60\x1b\\");
+        assert!(!t.kitty.anims.contains_key(&60) && !t.kitty.order.contains(&60));
+        // large images: memory stays under the limit
+        let big = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0u8; 2048 * 2048 * 4], 1);
+        for i in 1000..1040u32 {
+            t.feed(format!("\x1b_Ga=t,f=32,s=2048,v=2048,o=z,i={};{}\x1b\\", i, b64(&big)).as_bytes());
+        }
+        assert!(t.image_bytes() <= MAX_IMAGE_BYTES);
+        assert!(t.kitty.images.contains_key(&1039));
     }
 
     #[test]

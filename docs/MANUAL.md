@@ -29,7 +29,7 @@ Lumora is a GPU-accelerated terminal for macOS and Linux (x86_64, arm64 and risc
 - **≡ button**: opens the Lumora menu (new tab, splits, merge, font size, preferences, manual, about, quit).
 - **Split lines** between panes light up on hover; drag them to resize.
 - **Find** (⌘F, Linux Ctrl+Shift+F): a box at the top right of the pane searches the scrollback, ignoring case. Enter or ↓ goes to the next match, Shift+Enter or ↑ to the previous one, Esc closes. All matches are highlighted.
-- **Links**: web addresses in the text and links sent by programs (OSC 8) are underlined. Hold ⌘ (Linux Ctrl) and click to open one; right-click offers "Open Link" and "Copy Link". Only http, https, file, ftp and mailto links are opened.
+- **Links**: web addresses in the text and links sent by programs (OSC 8) are underlined. Hold ⌘ (Linux Ctrl) and click to open one; right-click offers "Open Link" and "Copy Link". Only http, https, file, ftp and mailto links are opened; a file link shows the file in its folder instead of opening it, so a link cannot start a program.
 - **Notifications**: programs can show a desktop notification with OSC 9 or OSC 777 (at most one per second; Linux uses `notify-send`).
 - **Text**: color emoji, combining accents (such as Vietnamese tone marks) and Hangul jamo are composed in their cells. With a font that has them, ligatures such as `->` and `!=` are drawn when "Ligatures" is on.
 
@@ -119,7 +119,7 @@ Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration
 
 Choose **Keyboard shortcuts → Change…** to list every command with its keys. Select a command and press Enter (or click it), then press the new combination; Esc cancels. Letters, Enter, arrows and similar keys need Ctrl, Alt or ⌘ (Super on Linux); function keys work alone. If the key belonged to another command, that command loses it and the status line says so. Del removes a command's shortcut, R restores its default, **Reset All** restores every default. Changes take effect at once and appear in the ≡ menu, the pane menu and the macOS menu bar; **Save** keeps them. On macOS only ⌘ shortcuts appear in the menu bar; the others still work. The list also has Edit Configuration File, Reload Configuration File and Minimize.
 
-**Function keys F1–F12** are listed at the end. For each one, ←→ (or the ‹ › arrows) chooses what it does: send it to the program as usual, type a text, or run any Lumora command. That also replaces a built-in function key, such as F1 for the manual. Enter (or a click on the selected row) types the text: `\n` is Enter, `\t` Tab, `\e` Escape. For example `git status\n` runs the command at once. Del hands the key back to the program, R restores its default. Function key settings apply in the window version; in framebuffer mode the keys go to the program.
+**Function keys F1–F12** are listed at the end. For each one, ←→ (or the ‹ › arrows) chooses what it does: send it to the program as usual, type a text, or run any Lumora command. That also replaces a built-in function key, such as F1 for the manual. Enter (or a click on the selected row) types the text: `\n` is Enter, `\t` Tab, `\e` Escape. For example `git status\n` runs the command at once. Del hands the key back to the program, R restores its default. Function key settings apply in both the window and framebuffer modes.
 
 ## 7. Images and vector graphics
 

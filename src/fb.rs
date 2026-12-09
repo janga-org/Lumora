@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::app::{Button, Core, Geom, Pointer};
 use crate::config::Config;
-use crate::input::{Action, Key, Named};
+use crate::input::{Action, Key, Mods, Named};
 use crate::render::cpu;
 use crate::scene::{Layer, Quad};
 
@@ -319,54 +319,200 @@ fn pointer_layer(x: i32, y: i32, kind: Pointer, s: i32) -> Layer {
     l
 }
 
-/// Parse console input into keys for menus / dialogs.
-fn parse_keys(input: &[u8]) -> Vec<Key> {
+/// A key from the console, or text typed while a dialog wants text.
+#[derive(Clone, Debug, PartialEq)]
+enum Input {
+    Key(Mods, Key),
+    Text(String),
+}
+
+fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
+    Mods { shift, ctrl, alt, sup: false }
+}
+
+/// Modifiers from an xterm parameter (`1;5` -> ctrl).
+fn csi_mods(p: Option<u32>) -> Mods {
+    let m = p.unwrap_or(1).saturating_sub(1);
+    mods(m & 1 != 0, m & 4 != 0, m & 2 != 0)
+}
+
+/// Named key of a console escape sequence after ESC, and its length.
+/// Returns (None, len) for a sequence to skip.
+fn escape_key(rest: &[u8]) -> (Option<(Mods, Named)>, usize) {
+    let none = Mods::default();
+    match rest {
+        // Linux console F1-F5
+        [b'[', b'[', c @ b'A'..=b'E', ..] => (Some((none, Named::F(c - b'A' + 1))), 4),
+        // xterm F1-F4 and application-mode cursor keys
+        [b'O', c, ..] => {
+            let k = match c {
+                b'P' => Named::F(1),
+                b'Q' => Named::F(2),
+                b'R' => Named::F(3),
+                b'S' => Named::F(4),
+                b'A' => Named::Up,
+                b'B' => Named::Down,
+                b'C' => Named::Right,
+                b'D' => Named::Left,
+                b'H' => Named::Home,
+                b'F' => Named::End,
+                _ => return (None, 3),
+            };
+            (Some((none, k)), 3)
+        }
+        [b'[', ..] => {
+            // CSI params final
+            let Some(fin) = rest.iter().skip(1).position(|c| (0x40..=0x7e).contains(c)).map(|p| p + 1) else {
+                return (None, rest.len() + 1);
+            };
+            let used = fin + 2;
+            let params: Vec<Option<u32>> = std::str::from_utf8(&rest[1..fin]).unwrap_or("").split(';').map(|p| p.parse().ok()).collect();
+            let m = csi_mods(params.get(1).copied().flatten());
+            let k = match rest[fin] {
+                b'A' => Named::Up,
+                b'B' => Named::Down,
+                b'C' => Named::Right,
+                b'D' => Named::Left,
+                b'H' => Named::Home,
+                b'F' => Named::End,
+                b'P' => Named::F(1),
+                b'Q' => Named::F(2),
+                b'R' => Named::F(3),
+                b'S' => Named::F(4),
+                b'Z' => return (Some((mods(true, false, false), Named::Tab)), used),
+                b'~' => match params.first().copied().flatten() {
+                    Some(1 | 7) => Named::Home,
+                    Some(2) => Named::Insert,
+                    Some(3) => Named::Delete,
+                    Some(4 | 8) => Named::End,
+                    Some(5) => Named::PageUp,
+                    Some(6) => Named::PageDown,
+                    Some(n @ 11..=15) => Named::F((n - 10) as u8),
+                    Some(n @ 17..=21) => Named::F((n - 11) as u8),
+                    Some(n @ 23..=24) => Named::F((n - 12) as u8),
+                    _ => return (None, used),
+                },
+                _ => return (None, used),
+            };
+            (Some((m, k)), used)
+        }
+        _ => (None, 0),
+    }
+}
+
+/// Parse console input into keys for menus / dialogs. With `text`, printable
+/// characters (any case, any script) come as text, as the window front end
+/// sends them to a dialog that wants text.
+fn parse_keys(input: &[u8], text: bool) -> Vec<Input> {
     let mut v = Vec::new();
     let mut i = 0;
+    let none = Mods::default();
     while i < input.len() {
         let b = input[i];
         if b == 0x1b {
             let rest = &input[i + 1..];
-            let (k, used) = match rest {
-                [b'[', b'A', ..] | [b'O', b'A', ..] => (Some(Named::Up), 3),
-                [b'[', b'B', ..] | [b'O', b'B', ..] => (Some(Named::Down), 3),
-                [b'[', b'C', ..] | [b'O', b'C', ..] => (Some(Named::Right), 3),
-                [b'[', b'D', ..] | [b'O', b'D', ..] => (Some(Named::Left), 3),
-                [b'[', b'H', ..] => (Some(Named::Home), 3),
-                [b'[', b'F', ..] => (Some(Named::End), 3),
-                [b'[', b'1', b'~', ..] => (Some(Named::Home), 4),
-                [b'[', b'4', b'~', ..] => (Some(Named::End), 4),
-                [b'[', b'5', b'~', ..] => (Some(Named::PageUp), 4),
-                [b'[', b'6', b'~', ..] => (Some(Named::PageDown), 4),
-                [b'[', b'[', b'A', ..] => (Some(Named::F(1)), 4),
-                [b'[', ..] => {
-                    // skip any other CSI sequence
-                    let end = rest.iter().skip(1).position(|c| (0x40..=0x7e).contains(c)).map(|p| p + 3).unwrap_or(rest.len() + 1);
-                    (None, end)
+            let (k, used) = escape_key(rest);
+            if used > 0 {
+                if let Some((m, k)) = k {
+                    v.push(Input::Key(m, Key::Named(k)));
                 }
-                _ => (Some(Named::Escape), 1),
-            };
-            if let Some(k) = k {
-                v.push(Key::Named(k));
+                i += 1 + used;
+                continue;
             }
-            i += used;
+            // ESC + key: Alt
+            match rest.first() {
+                Some(&c) if (0x21..=0x7e).contains(&c) => {
+                    v.push(Input::Key(mods(c.is_ascii_uppercase(), false, true), Key::Char(c.to_ascii_lowercase() as char)));
+                    i += 2;
+                }
+                _ => {
+                    v.push(Input::Key(none, Key::Named(Named::Escape)));
+                    i += 1;
+                }
+            }
             continue;
         }
         let k = match b {
             b'\r' | b'\n' => Key::Named(Named::Enter),
             b'\t' => Key::Named(Named::Tab),
-            b' ' => Key::Named(Named::Space),
             0x7f | 0x08 => Key::Named(Named::Backspace),
-            0x21..=0x7e => Key::Char((b as char).to_ascii_lowercase()),
+            0x00 => {
+                v.push(Input::Key(mods(false, true, false), Key::Named(Named::Space)));
+                i += 1;
+                continue;
+            }
+            0x01..=0x1a => {
+                v.push(Input::Key(mods(false, true, false), Key::Char((b'a' + b - 1) as char)));
+                i += 1;
+                continue;
+            }
+            0x1c..=0x1f => {
+                v.push(Input::Key(mods(false, true, false), Key::Char((b'\\' + b - 0x1c) as char)));
+                i += 1;
+                continue;
+            }
+            b' ' if !text => Key::Named(Named::Space),
+            _ if b >= 0x20 => {
+                // one UTF-8 character
+                let len = match b {
+                    0xf0.. => 4,
+                    0xe0.. => 3,
+                    0xc0.. => 2,
+                    _ => 1,
+                };
+                let end = (i + len).min(input.len());
+                let s = String::from_utf8_lossy(&input[i..end]).into_owned();
+                i = end;
+                if text {
+                    match v.last_mut() {
+                        Some(Input::Text(t)) => t.push_str(&s),
+                        _ => v.push(Input::Text(s)),
+                    }
+                } else if b.is_ascii_graphic() {
+                    v.push(Input::Key(mods(b.is_ascii_uppercase(), false, false), Key::Char(b.to_ascii_lowercase() as char)));
+                }
+                continue;
+            }
             _ => {
                 i += 1;
                 continue;
             }
         };
-        v.push(k);
+        v.push(Input::Key(none, k));
         i += 1;
     }
     v
+}
+
+/// Feed console keys to an open menu or dialog.
+fn ui_input(core: &mut Core, input: &[u8]) {
+    for k in parse_keys(input, core.ui.wants_text()) {
+        match k {
+            Input::Text(t) => core.ui_text(&t),
+            Input::Key(m, k) => {
+                core.mods = m;
+                core.key(Some(&k));
+            }
+        }
+    }
+    core.mods = Mods::default();
+}
+
+/// A function key bound to a command or text runs it (as in the window);
+/// returns the bytes used, or 0 when the input does not start with one.
+fn fn_key_binding(core: &mut Core, input: &[u8]) -> usize {
+    if input.first() != Some(&0x1b) {
+        return 0;
+    }
+    let (Some((m, k @ Named::F(_))), used) = escape_key(&input[1..]) else { return 0 };
+    core.mods = m;
+    let done = core.key(Some(&Key::Named(k)));
+    core.mods = Mods::default();
+    if done {
+        1 + used
+    } else {
+        0
+    }
 }
 
 pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result<(), String> {
@@ -497,9 +643,7 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
             dirty = true;
             // menus and dialogs take the keyboard
             if core.ui.is_open() {
-                for k in parse_keys(input) {
-                    core.key(Some(&k));
-                }
+                ui_input(&mut core, input);
                 continue;
             }
             let mut i = 0;
@@ -553,8 +697,19 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
                     i += 1;
                     continue;
                 }
-                // forward everything up to the next leader byte
-                let end = input[i..].iter().position(|&c| c == leader).map(|p| i + p).unwrap_or(input.len());
+                let used = fn_key_binding(&mut core, &input[i..]);
+                if used > 0 {
+                    i += used;
+                    // a command may open a menu: the rest of the input is for it
+                    if core.ui.is_open() {
+                        ui_input(&mut core, &input[i..]);
+                        break;
+                    }
+                    continue;
+                }
+                // forward everything up to the next leader byte or escape
+                // sequence (which may be a function key with a binding)
+                let end = input[i + 1..].iter().position(|&c| c == leader || c == 0x1b).map(|p| i + 1 + p).unwrap_or(input.len());
                 let app_cursor = core.mux.active_pane().map(|p| p.term.lock().unwrap().modes.app_cursor).unwrap_or(false);
                 let chunk = &input[i..end];
                 if app_cursor && chunk.len() == 3 && chunk[0] == 0x1b && chunk[1] == b'[' && (b'A'..=b'D').contains(&chunk[2]) {
@@ -582,8 +737,29 @@ mod tests {
 
     #[test]
     fn console_keys() {
-        let k = parse_keys(b"\x1b[A\x1bq\r\x1b[6~");
-        assert_eq!(k, vec![Key::Named(Named::Up), Key::Named(Named::Escape), Key::Char('q'), Key::Named(Named::Enter), Key::Named(Named::PageDown)]);
+        let n = Mods::default();
+        let ctrl = mods(false, true, false);
+        let k = |m, k| Input::Key(m, k);
+        assert_eq!(
+            parse_keys(b"\x1b[A\x1b\rq\x1b[6~", false),
+            vec![k(n, Key::Named(Named::Up)), k(n, Key::Named(Named::Escape)), k(n, Key::Named(Named::Enter)), k(n, Key::Char('q')), k(n, Key::Named(Named::PageDown))]
+        );
+        // ctrl, alt, shift, function keys, delete
+        assert_eq!(
+            parse_keys(b"\x01\x1bxQ\x1b[[A\x1b[21~\x1b[24~\x1b[3~\x1b[15;5~", false),
+            vec![
+                k(ctrl, Key::Char('a')),
+                k(mods(false, false, true), Key::Char('x')),
+                k(mods(true, false, false), Key::Char('q')),
+                k(n, Key::Named(Named::F(1))),
+                k(n, Key::Named(Named::F(10))),
+                k(n, Key::Named(Named::F(12))),
+                k(n, Key::Named(Named::Delete)),
+                k(ctrl, Key::Named(Named::F(5))),
+            ]
+        );
+        // a dialog that wants text gets case, spaces and Hangul as they are
+        assert_eq!(parse_keys("Ab 한\r".as_bytes(), true), vec![Input::Text("Ab 한".into()), k(n, Key::Named(Named::Enter))]);
     }
 
     #[test]

@@ -7,10 +7,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 pub struct Pty {
     master: OwnedFd,
     pid: i32,
+    /// Set (under the lock) just before the child is reaped: after that its
+    /// pid may belong to another process and must not be signalled.
+    reaped: Arc<Mutex<bool>>,
 }
 
 fn winsize(cols: u16, rows: u16, pw: u16, ph: u16) -> libc::winsize {
@@ -97,7 +101,16 @@ impl Pty {
         }
         let child = cmd.spawn()?;
         let pid = child.id() as i32;
-        Ok((Pty { master, pid }, child))
+        Ok((Pty { master, pid, reaped: Arc::new(Mutex::new(false)) }, child))
+    }
+
+    /// Reap the child: call from the thread that owns it.
+    pub fn reaper(&self) -> impl FnOnce(Child) + Send + 'static {
+        let reaped = self.reaped.clone();
+        move |mut child| {
+            *reaped.lock().unwrap() = true;
+            let _ = child.wait();
+        }
     }
 
     pub fn reader(&self) -> io::Result<File> {
@@ -146,8 +159,11 @@ impl Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        unsafe {
-            libc::kill(self.pid, libc::SIGHUP);
+        let reaped = self.reaped.lock().unwrap();
+        if !*reaped {
+            unsafe {
+                libc::kill(self.pid, libc::SIGHUP);
+            }
         }
     }
 }

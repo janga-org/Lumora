@@ -524,13 +524,11 @@ pub fn escape_text(s: &str) -> String {
     out
 }
 
-/// Back to the default keys of `a`.
+/// Back to the default keys of `a`; a default key another command was given
+/// comes back to `a`.
 pub fn reset_shortcut(user: &mut Vec<KeyBinding>, a: Action) {
     let defaults: Vec<Binding> = default_bindings().into_iter().filter(|d| d.action == a).collect();
-    user.retain(|kb| {
-        let parsed = Action::parse(&kb.action);
-        parsed != Some(a) && !(parsed == Some(Action::None) && defaults.iter().any(|d| same_key(kb, d.mods, &d.key)))
-    });
+    user.retain(|kb| Action::parse(&kb.action) != Some(a) && !defaults.iter().any(|d| same_key(kb, d.mods, &d.key)));
 }
 
 pub fn lookup(bindings: &[Binding], mods: Mods, key: &Key) -> Option<Action> {
@@ -862,4 +860,19 @@ mod tests {
     fn mouse_sgr() {
         assert_eq!(encode_mouse(0, 4, 2, true, Mods::default(), true), b"\x1b[<0;5;3M");
     }
+
+    #[test]
+    fn reset_takes_back_default_key() {
+        let mut user = Vec::new();
+        let b = bindings_quiet(&user);
+        let nt = binding_for(&b, Action::NewTab).map(|b| (b.mods, b.key.clone())).unwrap();
+        set_shortcut(&mut user, Action::Find, Some(nt.clone()));
+        assert_eq!(lookup(&bindings_quiet(&user), nt.0, &nt.1), Some(Action::Find));
+        reset_shortcut(&mut user, Action::NewTab);
+        let b = bindings_quiet(&user);
+        assert_eq!(lookup(&b, nt.0, &nt.1), Some(Action::NewTab));
+        // Find had given up its own default key for this one, so it has none
+        assert!(binding_for(&b, Action::Find).is_none());
+    }
+
 }

@@ -29,7 +29,7 @@ Lumora là trình giả lập terminal tăng tốc bằng GPU cho macOS và Linu
 - **Nút ≡**: mở menu Lumora (thẻ mới, chia khung, gộp, cỡ chữ, tùy chỉnh, hướng dẫn, giới thiệu, thoát).
 - **Đường chia** giữa các khung sáng lên khi rê chuột; kéo để đổi kích thước.
 - **Tìm** (⌘F, Linux Ctrl+Shift+F): một ô ở góc trên bên phải của khung tìm trong toàn bộ lịch sử cuộn, không phân biệt chữ hoa chữ thường. Enter hoặc ↓ chuyển tới kết quả sau, Shift+Enter hoặc ↑ về kết quả trước, Esc để đóng. Mọi kết quả đều được tô sáng.
-- **Liên kết**: địa chỉ web trong văn bản và liên kết do chương trình gửi (OSC 8) được gạch chân. Giữ ⌘ (Linux Ctrl) rồi nhấp để mở; menu chuột phải có "Mở liên kết" và "Sao chép liên kết". Chỉ mở liên kết http, https, file, ftp và mailto.
+- **Liên kết**: địa chỉ web trong văn bản và liên kết do chương trình gửi (OSC 8) được gạch chân. Giữ ⌘ (Linux Ctrl) rồi nhấp để mở; menu chuột phải có "Mở liên kết" và "Sao chép liên kết". Chỉ mở liên kết http, https, file, ftp và mailto. Liên kết file không mở tệp mà hiện thư mục chứa tệp đó, nên liên kết không thể chạy chương trình.
 - **Thông báo**: chương trình có thể hiện thông báo trên màn hình bằng OSC 9 hoặc OSC 777 (tối đa một thông báo mỗi giây; Linux dùng `notify-send`).
 - **Chữ**: emoji màu, dấu kết hợp (như dấu thanh tiếng Việt) và chữ cái Hangul được ghép trong ô. Với phông có chữ ghép, khi bật "Chữ ghép" các ký hiệu như `->` và `!=` được vẽ liền nhau.
 
@@ -119,7 +119,7 @@ Phím: ↑↓ di chuyển, ←→ đổi giá trị, S lưu, Esc đóng. Các n�
 
 Chọn **Phím tắt → Thay đổi…** để xem mọi lệnh cùng phím của nó. Chọn một lệnh rồi nhấn Enter (hoặc bấm chuột), sau đó nhấn tổ hợp mới; Esc để hủy. Chữ cái, Enter, phím mũi tên và các phím tương tự cần kèm Ctrl, Alt hoặc ⌘ (Super trên Linux); phím chức năng dùng riêng được. Nếu phím đó đang thuộc lệnh khác, lệnh kia sẽ mất phím và dòng trạng thái sẽ báo. Del xóa phím tắt, R trả lệnh về mặc định, **Khôi phục tất cả** trả mọi phím về mặc định. Thay đổi có hiệu lực ngay và hiện trong menu ≡, menu khung và thanh menu macOS; nhấn **Lưu** để giữ lại. Thanh menu macOS chỉ hiện phím tắt có ⌘, các phím khác vẫn hoạt động. Danh sách còn có Sửa tệp cấu hình, Tải lại tệp cấu hình và Thu nhỏ.
 
-**Phím chức năng F1–F12** nằm ở cuối danh sách. Với mỗi phím, dùng ←→ (hoặc mũi tên ‹ ›) để chọn việc nó làm: gửi cho chương trình như thường, gõ một đoạn chữ, hoặc chạy bất kỳ lệnh Lumora nào. Các phím chức năng có sẵn như F1 mở hướng dẫn cũng đổi được theo cách này. Enter (hoặc bấm lại vào dòng đang chọn) để nhập chữ: `\n` là Enter, `\t` là Tab, `\e` là Esc. Ví dụ `git status\n` sẽ chạy lệnh ngay khi nhấn. Del trả phím về cho chương trình, R khôi phục mặc định. Cài đặt phím chức năng áp dụng cho bản cửa sổ; ở chế độ framebuffer phím được gửi thẳng cho chương trình.
+**Phím chức năng F1–F12** nằm ở cuối danh sách. Với mỗi phím, dùng ←→ (hoặc mũi tên ‹ ›) để chọn việc nó làm: gửi cho chương trình như thường, gõ một đoạn chữ, hoặc chạy bất kỳ lệnh Lumora nào. Các phím chức năng có sẵn như F1 mở hướng dẫn cũng đổi được theo cách này. Enter (hoặc bấm lại vào dòng đang chọn) để nhập chữ: `\n` là Enter, `\t` là Tab, `\e` là Esc. Ví dụ `git status\n` sẽ chạy lệnh ngay khi nhấn. Del trả phím về cho chương trình, R khôi phục mặc định. Cài đặt phím chức năng áp dụng cho cả chế độ cửa sổ lẫn framebuffer.
 
 ## 7. Hình ảnh và đồ họa vector
 

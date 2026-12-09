@@ -430,11 +430,17 @@ impl Tek {
 // ReGIS (subset: P, V, C, T, S(E), W(I(...)))
 // ---------------------------------------------------------------------------
 
+/// Limits for ReGIS macros: expanded size, macro bytes read per command
+/// string, body size.
+const MAX_EXPANDED: usize = 1_000_000;
+const MAX_MACRO_WORK: usize = 4_000_000;
+const MAX_MACRO: usize = 64 * 1024;
+
 pub struct Regis {
     x: f32,
     y: f32,
     color: [u8; 3],
-    macros: std::collections::HashMap<u8, Vec<u8>>,
+    macros: std::collections::HashMap<u8, std::rc::Rc<[u8]>>,
     /// Points of a curve being collected (C(B) closed / C(S) open).
     curve: Option<(bool, Vec<(f32, f32)>)>,
     /// Polygon being collected inside F(...).
@@ -475,10 +481,13 @@ impl Regis {
     }
 
     /// Expand `@X` macro calls and record `@:X ... @;` definitions.
-    fn expand(&mut self, s: &[u8], depth: u32, out: &mut Vec<u8>) {
+    /// `work` is how many macro bytes may still be read: a macro that calls
+    /// itself several times would otherwise grow exponentially without output.
+    /// Once it runs out, further calls are skipped and the rest still runs.
+    fn expand(&mut self, s: &[u8], depth: u32, out: &mut Vec<u8>, work: &mut usize) {
         let mut i = 0;
         let mut quote = 0u8;
-        while i < s.len() && out.len() < 1_000_000 {
+        while i < s.len() && out.len() < MAX_EXPANDED {
             let c = s[i];
             if quote != 0 {
                 if c == quote {
@@ -500,7 +509,8 @@ impl Regis {
                     let name = s[i + 2].to_ascii_uppercase();
                     let start = i + 3;
                     let end = s[start..].windows(2).position(|w| w == b"@;").map(|p| start + p).unwrap_or(s.len());
-                    self.macros.insert(name, s[start..end].to_vec());
+                    let body = &s[start..end];
+                    self.macros.insert(name, body[..body.len().min(MAX_MACRO)].into());
                     i = (end + 2).min(s.len());
                     continue;
                 }
@@ -511,8 +521,10 @@ impl Regis {
                 }
                 let name = n.to_ascii_uppercase();
                 if let Some(body) = self.macros.get(&name).cloned() {
-                    if depth < 8 {
-                        self.expand(&body, depth + 1, out);
+                    let cost = body.len().max(1);
+                    if depth < 8 && *work >= cost {
+                        *work -= cost;
+                        self.expand(&body, depth + 1, out, work);
                     }
                 }
                 i += 2;
@@ -611,7 +623,8 @@ impl Regis {
 
     pub fn run(&mut self, s: &[u8], cv: &mut Canvas) {
         let mut buf = Vec::new();
-        self.expand(s, 0, &mut buf);
+        let mut work = MAX_MACRO_WORK;
+        self.expand(s, 0, &mut buf, &mut work);
         self.exec(&buf, cv);
         self.finish_curve(cv);
     }
@@ -816,6 +829,23 @@ mod tests {
         let y = ((r[3] & 31) as u32) << 5 | (r[4] & 31) as u32;
         assert_eq!((x, y), (100, 780));
         assert_eq!(r[5], b'\r');
+    }
+
+    #[test]
+    fn regis_macro_bomb_is_bounded() {
+        // a macro that calls itself 40 times per level would make 40^8 calls
+        let mut cv = Canvas::new(Kind::Regis);
+        let mut r = Regis::new([255; 3]);
+        let bomb = format!("@:A{}@;@AP[10,10]V[20,20]", "@A".repeat(40));
+        let start = std::time::Instant::now();
+        r.run(bomb.as_bytes(), &mut cv);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // the drawing after the bomb still runs
+        assert!(!cv.lines.is_empty());
+        // bodies are capped
+        let big = format!("@:B{}@;", "P[1,1]".repeat(20_000));
+        r.run(big.as_bytes(), &mut cv);
+        assert!(r.macros[&b'B'].len() <= MAX_MACRO);
     }
 
     #[test]
