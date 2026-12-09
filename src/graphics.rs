@@ -260,6 +260,56 @@ pub fn parse_kitty(body: &[u8]) -> (KittyCmd, &[u8]) {
 pub struct KittyState {
     pub images: HashMap<u32, Arc<ImageData>>,
     pub chunk: Option<(KittyCmd, Vec<u8>)>,
+    /// Animated images (frame 1 is the image itself).
+    pub anims: HashMap<u32, Anim>,
+}
+
+/// A Kitty animation: frames with their gaps, and the playback state.
+pub struct Anim {
+    pub frames: Vec<(Arc<ImageData>, u32)>,
+    pub current: usize,
+    /// 1 stopped, 2 waiting for frames, 3 running.
+    pub state: u32,
+    /// Loops left (0 = forever).
+    pub loops: u32,
+    pub next: Option<std::time::Instant>,
+}
+
+/// Largest decompressed payload accepted (`o=z`).
+pub const MAX_INFLATE: usize = 256 * 1024 * 1024;
+
+/// Undo `o=z` (zlib) compression.
+pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_INFLATE).ok()
+}
+
+/// Paste `src` over `dst` at (x, y): alpha blending, or replacing pixels.
+pub fn compose(dst: &ImageData, src: &ImageData, x: u32, y: u32, replace: bool) -> Option<Arc<ImageData>> {
+    let mut px = dst.rgba.clone();
+    for sy in 0..src.h {
+        let dy = y + sy;
+        if dy >= dst.h {
+            break;
+        }
+        for sx in 0..src.w {
+            let dx = x + sx;
+            if dx >= dst.w {
+                break;
+            }
+            let s = ((sy * src.w + sx) * 4) as usize;
+            let d = ((dy * dst.w + dx) * 4) as usize;
+            let a = src.rgba[s + 3] as u32;
+            if replace || a == 255 {
+                px[d..d + 4].copy_from_slice(&src.rgba[s..s + 4]);
+            } else if a > 0 {
+                for k in 0..3 {
+                    px[d + k] = ((src.rgba[s + k] as u32 * a + px[d + k] as u32 * (255 - a)) / 255) as u8;
+                }
+                px[d + 3] = (a + px[d + 3] as u32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+    }
+    new_image(dst.w, dst.h, px)
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// User interface language: en zh ja vi ko, or "auto" (system locale).
+    pub language: String,
     /// Built-in color theme (see `THEMES`); a [colors] table overrides it.
     pub theme: String,
     /// Font families tried in order; system fallbacks are appended.
@@ -31,6 +33,8 @@ pub struct Config {
     pub cursor_style: String,
     /// Copy text to the clipboard as soon as it is selected.
     pub copy_on_select: bool,
+    /// Draw programming ligatures (=> != …) when the font has them.
+    pub ligatures: bool,
     /// Linux framebuffer: leader key (default ctrl+b, like tmux).
     pub fb_leader: String,
     /// Linux framebuffer: font size in pixels (0 = font_size).
@@ -88,7 +92,7 @@ pub struct Theme {
 pub const THEMES: &[Theme] = &[
     Theme {
         id: "lumora-dark",
-        name: "Lumora 어둠",
+        name: "Lumora Dark",
         ui: ["#d8dee9", "#1b1e26", "#f0c674", "#1b1e26", "#3e4a61", "#ffffff", "#12141a", "#2c3242", "#7a8296", "#3b4252"],
         palette: [
             "#2e3440", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#d8dee9",
@@ -97,7 +101,7 @@ pub const THEMES: &[Theme] = &[
     },
     Theme {
         id: "lumora-light",
-        name: "Lumora 밝음",
+        name: "Lumora Light",
         ui: ["#2b303b", "#f7f6f2", "#c2410c", "#ffffff", "#cfd8e6", "#1b1e26", "#e9e7e0", "#ffffff", "#7b7f8a", "#d5d2c8"],
         palette: [
             "#2b303b", "#c8303b", "#3f8f2e", "#a86b00", "#2a64c5", "#9a3fbf", "#11808a", "#a8acb5",
@@ -106,7 +110,7 @@ pub const THEMES: &[Theme] = &[
     },
     Theme {
         id: "midnight",
-        name: "한밤 (짙은 파랑)",
+        name: "Midnight (deep blue)",
         ui: ["#c8d3f5", "#0f1424", "#7fdbff", "#0f1424", "#2a3557", "#ffffff", "#0a0e1a", "#1d2640", "#6b7699", "#25304f"],
         palette: [
             "#1b2238", "#ff6e7f", "#8ee3a4", "#ffd479", "#6fa8ff", "#c099ff", "#6fe0e8", "#c8d3f5",
@@ -115,7 +119,7 @@ pub const THEMES: &[Theme] = &[
     },
     Theme {
         id: "ember",
-        name: "잉걸 (따뜻한 갈색)",
+        name: "Ember (warm brown)",
         ui: ["#ebdbc7", "#201a16", "#ff9f43", "#201a16", "#4a3a2e", "#ffffff", "#17120f", "#352a22", "#8f7f70", "#43362c"],
         palette: [
             "#2e2520", "#e76f51", "#a7c957", "#f4a261", "#7ea8be", "#d08bb6", "#7fc8a9", "#ebdbc7",
@@ -124,7 +128,7 @@ pub const THEMES: &[Theme] = &[
     },
     Theme {
         id: "forest",
-        name: "숲 (짙은 초록)",
+        name: "Forest (deep green)",
         ui: ["#d3e4d0", "#141d18", "#b8e986", "#141d18", "#2f4a3a", "#ffffff", "#0e1511", "#22332a", "#71877a", "#2c3d33"],
         palette: [
             "#1f2b24", "#e57373", "#8bd17c", "#e6c86e", "#6cb2d9", "#c49be0", "#64c9b4", "#d3e4d0",
@@ -133,7 +137,7 @@ pub const THEMES: &[Theme] = &[
     },
     Theme {
         id: "paper",
-        name: "종이 (연한 미색)",
+        name: "Paper (soft cream)",
         ui: ["#3b3428", "#f4ecd8", "#8a5a2b", "#f4ecd8", "#e0d2b0", "#2a241a", "#e8dec6", "#fbf6ea", "#8b8170", "#d6cbb0"],
         palette: [
             "#3b3428", "#b5452f", "#5c7f2a", "#9a6b12", "#3d6592", "#8a4f8f", "#2f7b72", "#a39a86",
@@ -174,6 +178,7 @@ impl Default for Colors {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            language: "en".into(),
             theme: "lumora-dark".into(),
             font_family: Vec::new(),
             font_size: 14.0,
@@ -189,6 +194,7 @@ impl Default for Config {
             macos_option_as_alt: "left".into(),
             cursor_style: "block".into(),
             copy_on_select: false,
+            ligatures: true,
             fb_leader: "ctrl+b".into(),
             fb_font_size: 0.0,
             fb_mouse: "/dev/input/mice".into(),
@@ -257,6 +263,8 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 pub const DEFAULT_CONFIG: &str = r##"# Lumora configuration — ~/.config/lumora/lumora.toml
 # Every key is optional; remove what you do not need.
 
+language = "en"           # en | zh | ja | vi | ko | auto (system locale)
+
 # font_family = ["JetBrains Mono", "D2Coding"]   # tried first, system fallbacks follow
 font_size = 14.0          # points (logical pixels)
 line_height = 1.15
@@ -271,6 +279,7 @@ bold_is_bright = true
 macos_option_as_alt = "left"   # none | left | right | both
 cursor_style = "block"    # block | underline | bar
 copy_on_select = false
+ligatures = true          # draw => != -> … as one glyph when the font has them
 fb_leader = "ctrl+b"      # Linux framebuffer mode leader key
 fb_font_size = 0          # Linux framebuffer font size in px (0 = font_size)
 fb_mouse = "/dev/input/mice"   # Linux framebuffer mouse ("" = no mouse)
@@ -300,7 +309,7 @@ theme = "lumora-dark"     # lumora-dark lumora-light midnight ember forest paper
 #   focus_left focus_right focus_up focus_down
 #   copy paste font_bigger font_smaller font_reset
 #   scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen quit
-#   preferences manual about menu detach_pane merge_tab select_all none
+#   preferences manual about menu detach_pane merge_tab select_all find none
 # [[keys]]
 # key = "super+shift+enter"
 # action = "split_vertical"

@@ -156,6 +156,20 @@ pub struct SceneInput<'a> {
     pub drop_hint: Option<Rect>,
     /// Tab being dragged (drawn lifted) and the pointer x.
     pub dragging_tab: Option<(usize, i32)>,
+    /// Search hits in the active pane and the current one.
+    pub matches: &'a [crate::term::Match],
+    pub current_match: Option<usize>,
+    /// Link under the pointer (pane, absolute line, columns) to underline.
+    pub link: Option<(crate::mux::PaneId, i64, usize, usize)>,
+}
+
+/// Where a Tektronix / ReGIS canvas of `cw` x `ch` units is drawn inside
+/// pane rectangle `r`, and its scale (pixels per unit).
+pub fn vector_rect(r: Rect, padding: i32, cw: f32, ch: f32) -> (Rect, f32) {
+    let (iw, ih) = (r.w - 2 * padding, r.h - 2 * padding);
+    let s = (iw as f32 / cw).min(ih as f32 / ch).max(0.0001);
+    let (dw, dh) = ((cw * s) as i32, (ch * s) as i32);
+    (Rect { x: r.x + padding + (iw - dw) / 2, y: r.y + padding + (ih - dh) / 2, w: dw, h: dh }, s)
 }
 
 pub fn build(inp: &SceneInput) -> Frame {
@@ -270,11 +284,17 @@ pub fn build(inp: &SceneInput) -> Frame {
         // Tektronix / ReGIS overlay replaces the text view
         if t.vector.is_some() {
             let tek_active = t.tek_active();
-            let (iw, ih) = (r.w - 2 * m.padding, r.h - 2 * m.padding);
+            let gin = t.tek_gin();
             let cv = t.vector.as_mut().unwrap();
-            let s = (iw as f32 / cv.width).min(ih as f32 / cv.height);
-            let (dw, dh) = ((cv.width * s) as i32, (cv.height * s) as i32);
-            let (dx, dy) = (ox + (iw - dw) / 2, oy + (ih - dh) / 2);
+            let (vr, s) = vector_rect(*r, m.padding, cv.width, cv.height);
+            let (dx, dy, dw, dh) = (vr.x, vr.y, vr.w, vr.h);
+            if gin {
+                // crosshair at the pointer (or the centre)
+                let (hx, hy) = inp.hover.filter(|&(x, y)| vr.contains(x, y)).unwrap_or((dx + dw / 2, dy + dh / 2));
+                let c = rgba(pal.cursor);
+                f.over.push(Quad { x: dx, y: hy, w: dw, h: 1, color: c, radius: 0.0 });
+                f.over.push(Quad { x: hx, y: dy, w: 1, h: dh, color: c, radius: 0.0 });
+            }
             let img = cv.rasterize(dw, dh, dbg, (1.2 * inp.scale).max(1.0));
             f.images.push(ImageDraw { img, x: dx, y: dy, w: dw, h: dh, clip });
             for tx in &cv.texts {
@@ -284,7 +304,7 @@ pub fn build(inp: &SceneInput) -> Frame {
                     }
                     let gx = dx + ((tx.x + k as f32 * cv.char_w) * s) as i32;
                     let gy = dy + (tx.y * s) as i32;
-                    f.glyphs.push(GlyphDraw { x: gx, y: gy, key: GlyphKey { c, bold: false, italic: false }, color: rgba(tx.color) });
+                    f.glyphs.push(GlyphDraw { x: gx, y: gy, key: GlyphKey { c, bold: false, italic: false, gid: 0 }, color: rgba(tx.color) });
                 }
             }
             let frame_c = [pal.split[0], pal.split[1], pal.split[2], 255];
@@ -292,9 +312,10 @@ pub fn build(inp: &SceneInput) -> Frame {
                 f.over.push(Quad { x: q.0, y: q.1, w: q.2, h: q.3, color: frame_c, radius: 0.0 });
             }
             let label = match (cv.kind, tek_active) {
+                (crate::vector::Kind::Tek, true) if gin => crate::i18n::t("Tektronix GIN · move the crosshair, press a key").to_string(),
                 (crate::vector::Kind::Tek, true) => "Tektronix 4014".to_string(),
-                (crate::vector::Kind::Tek, false) => "Tektronix 4014 · 아무 키나 누르면 돌아갑니다".to_string(),
-                (crate::vector::Kind::Regis, _) => "ReGIS · 아무 키나 누르면 돌아갑니다".to_string(),
+                (crate::vector::Kind::Tek, false) => crate::i18n::t("Tektronix 4014 · press any key to return").to_string(),
+                (crate::vector::Kind::Regis, _) => crate::i18n::t("ReGIS · press any key to return").to_string(),
             };
             let lw: usize = label.chars().map(|c| c.width().unwrap_or(0)).sum();
             let lx = r.x + r.w - m.padding - lw as i32 * cw - cw;
@@ -348,6 +369,23 @@ pub fn build(inp: &SceneInput) -> Frame {
                 if cell.flags & attr::DIM != 0 {
                     fg = mix(fg, bg, 0.45);
                 }
+                if is_active && !inp.matches.is_empty() {
+                    use std::cmp::Ordering;
+                    let found = inp.matches.binary_search_by(|m| {
+                        if m.abs < abs || (m.abs == abs && m.end <= x) {
+                            Ordering::Less
+                        } else if m.abs > abs || m.start > x {
+                            Ordering::Greater
+                        } else {
+                            Ordering::Equal
+                        }
+                    });
+                    if let Ok(k) = found {
+                        let cur = inp.current_match == Some(k);
+                        bg = if cur { pal.cursor } else { mix(pal.bg, pal.cursor, 0.35) };
+                        fg = if cur { pal.bg } else { pal.fg };
+                    }
+                }
                 if sel.map(|s| s.contains(abs, x)).unwrap_or(false) {
                     fg = pal.sel_fg;
                     bg = pal.sel_bg;
@@ -375,8 +413,25 @@ pub fn build(inp: &SceneInput) -> Frame {
                 }
                 let wide = cell.flags & attr::WIDE != 0;
                 let width = if wide { cw * 2 } else { cw };
+                let italic = cell.flags & attr::ITALIC != 0;
                 if cell.c != ' ' {
-                    f.glyphs.push(GlyphDraw { x: px, y: py, key: GlyphKey { c: cell.c, bold, italic: cell.flags & attr::ITALIC != 0 }, color: rgba(fg) });
+                    f.glyphs.push(GlyphDraw { x: px, y: py, key: GlyphKey { c: cell.c, bold, italic, gid: 0 }, color: rgba(fg) });
+                }
+                if cell.comb != 0 {
+                    for mc in t.marks.get(cell.comb).chars() {
+                        f.glyphs.push(GlyphDraw { x: px, y: py, key: GlyphKey { c: mc, bold, italic, gid: 0 }, color: rgba(fg) });
+                    }
+                }
+                let hovered_link = inp.link.map(|(lp, la, a, b)| lp == *id && la == abs && x >= a && x < b).unwrap_or(false);
+                if hovered_link || (cell.link != 0 && cell.flags & attr::UNDERLINE == 0) {
+                    // links: dotted underline, solid while hovered
+                    let c = if hovered_link { rgba(pal.cursor) } else { alpha(fg, 140) };
+                    let step = if hovered_link { width } else { (line_th * 2).max(2) };
+                    let mut lx = px;
+                    while lx < px + width {
+                        f.over.push(Quad { x: lx, y: py + ch - line_th * 2, w: if hovered_link { width } else { line_th.max(1) }, h: line_th, color: c, radius: 0.0 });
+                        lx += step;
+                    }
                 }
                 if cell.flags & attr::UNDERLINE != 0 {
                     f.over.push(Quad { x: px, y: py + ch - line_th * 2, w: width, h: line_th, color: rgba(fg), radius: 0.0 });
@@ -521,13 +576,13 @@ pub fn push_label(f: &mut Layer, s: &str, x: i32, y: i32, cw: i32, max_cells: us
             continue;
         }
         if total > max && used + u + 10 > max {
-            f.glyphs.push(GlyphDraw { x: x + used * cw / 10, y, key: GlyphKey { c: '…', bold, italic: false }, color });
+            f.glyphs.push(GlyphDraw { x: x + used * cw / 10, y, key: GlyphKey { c: '…', bold, italic: false, gid: 0 }, color });
             break;
         }
         if c != ' ' {
             // wide glyphs are centered in two cells; pull them back to the pen
             let off = if u == 17 { cw * 3 / 20 } else { 0 };
-            f.glyphs.push(GlyphDraw { x: x + used * cw / 10 - off, y, key: GlyphKey { c, bold, italic: false }, color });
+            f.glyphs.push(GlyphDraw { x: x + used * cw / 10 - off, y, key: GlyphKey { c, bold, italic: false, gid: 0 }, color });
         }
         used += u;
     }
@@ -543,14 +598,14 @@ pub fn push_text(f: &mut Layer, s: &str, x: i32, y: i32, cw: i32, max_cells: usi
             continue;
         }
         if total > max_cells && used + w >= max_cells {
-            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c: '…', bold, italic: false }, color });
+            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c: '…', bold, italic: false, gid: 0 }, color });
             break;
         }
         if used + w > max_cells {
             break;
         }
         if c != ' ' {
-            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c, bold, italic: false }, color });
+            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c, bold, italic: false, gid: 0 }, color });
         }
         px += cw * w as i32;
         used += w;

@@ -7,6 +7,7 @@ mod fb;
 mod font;
 mod graphics;
 mod gui;
+mod i18n;
 mod input;
 mod mux;
 mod pty;

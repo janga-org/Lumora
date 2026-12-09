@@ -83,6 +83,7 @@ pub enum Action {
     /// Merge the current tab into the previous one (side by side).
     MergeTab,
     SelectAll,
+    Find,
     None,
 }
 
@@ -120,6 +121,7 @@ impl Action {
             "detach_pane" => DetachPane,
             "merge_tab" => MergeTab,
             "select_all" => SelectAll,
+            "find" => Find,
             "none" => None,
             t if t.starts_with("tab_") => Tab(t[4..].parse().ok().filter(|n| (1..=9).contains(n))?),
             _ => return Option::None,
@@ -220,6 +222,7 @@ pub fn default_bindings() -> Vec<Binding> {
             ("super+shift+t", "detach_pane"),
             ("super+shift+m", "merge_tab"),
             ("super+a", "select_all"),
+            ("super+f", "find"),
         ]
     } else {
         &[
@@ -254,6 +257,7 @@ pub fn default_bindings() -> Vec<Binding> {
             ("ctrl+shift+n", "detach_pane"),
             ("ctrl+shift+m", "merge_tab"),
             ("ctrl+shift+a", "select_all"),
+            ("ctrl+shift+f", "find"),
             ("f10", "menu"),
         ]
     };

@@ -23,6 +23,13 @@ pub struct GlyphKey {
     pub c: char,
     pub bold: bool,
     pub italic: bool,
+    /// Shaped glyph id in the primary face (ligatures); 0 = use `c`.
+    pub gid: u16,
+}
+
+/// Characters that may form programming ligatures (=> != -> <= ...).
+pub fn ligature_char(c: char) -> bool {
+    "!#$%&*+-./:;<=>?@\\^_|~".contains(c)
 }
 
 struct Fallback {
@@ -37,6 +44,12 @@ pub struct Fonts {
     styles: [usize; 4],
     synth_bold: [bool; 4],
     fallbacks: Vec<Fallback>,
+    /// Face index inside the font file, per loaded font (for shaping).
+    face_index: Vec<u32>,
+    /// Loaded font is a color (bitmap emoji) font.
+    color: Vec<bool>,
+    color_cache: HashMap<char, Option<Arc<crate::graphics::ImageData>>>,
+    shape_cache: HashMap<(String, usize), Option<Vec<u16>>>,
     char_font: HashMap<char, Option<usize>>,
     cache: HashMap<GlyphKey, Option<Arc<GlyphBitmap>>>,
     line_height: f32,
@@ -58,6 +71,21 @@ fn primary_candidates() -> &'static [&'static str] {
     }
 }
 
+const CJK_ZH: &[&str] = &["PingFang SC", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei Mono", "WenQuanYi Micro Hei"];
+const CJK_JA: &[&str] = &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans Mono CJK JP", "Noto Sans CJK JP", "TakaoGothic"];
+
+/// Fallback faces in order: the UI language's CJK faces come first so Han
+/// characters take the expected regional forms.
+fn fallback_names() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = match crate::i18n::current() {
+        crate::i18n::Lang::Zh => CJK_ZH.to_vec(),
+        crate::i18n::Lang::Ja => CJK_JA.to_vec(),
+        _ => Vec::new(),
+    };
+    v.extend(FALLBACKS.iter().filter(|f| !v.contains(f)).copied().collect::<Vec<_>>());
+    v
+}
+
 const FALLBACKS: &[&str] = &[
     "D2Coding",
     "Apple SD Gothic Neo",
@@ -76,11 +104,20 @@ const FALLBACKS: &[&str] = &[
     "PingFang SC",
     "Noto Sans CJK SC",
     "Noto Sans CJK JP",
+    "Noto Sans CJK TC",
+    "WenQuanYi Zen Hei",
     "Arial Unicode MS",
+    "Apple Color Emoji",
+    "Noto Color Emoji",
+    "Segoe UI Emoji",
 ];
 
-fn load_face(db: &Database, id: ID) -> Option<FontVec> {
-    db.with_face_data(id, |data, index| FontVec::try_from_vec_and_index(data.to_vec(), index).ok()).flatten()
+fn load_face(db: &Database, id: ID) -> Option<(FontVec, u32)> {
+    db.with_face_data(id, |data, index| FontVec::try_from_vec_and_index(data.to_vec(), index).ok().map(|f| (f, index))).flatten()
+}
+
+fn is_color_family(db: &Database, id: ID) -> bool {
+    db.face(id).map(|f| f.families.iter().any(|(n, _)| n.contains("Emoji"))).unwrap_or(false)
 }
 
 fn query(db: &Database, family: &str, bold: bool, italic: bool) -> Option<ID> {
@@ -105,13 +142,15 @@ impl Fonts {
         families.extend(primary_candidates().iter().map(|s| s.to_string()));
 
         let mut fonts = Vec::new();
+        let mut face_index = Vec::new();
         let mut styles = [0usize; 4];
         let mut synth_bold = [false; 4];
         let mut primary_family = None;
         for fam in &families {
             if let Some(id) = query(&db, fam, false, false) {
-                if let Some(f) = load_face(&db, id) {
+                if let Some((f, ix)) = load_face(&db, id) {
                     fonts.push(f);
+                    face_index.push(ix);
                     primary_family = Some(fam.clone());
                     break;
                 }
@@ -121,7 +160,9 @@ impl Fonts {
         if fonts.is_empty() {
             // Any monospace face at all.
             let id = db.query(&Query { families: &[Family::Monospace], ..Query::default() }).ok_or("no usable font found")?;
-            fonts.push(load_face(&db, id).ok_or("cannot load font")?);
+            let (f, ix) = load_face(&db, id).ok_or("cannot load font")?;
+            fonts.push(f);
+            face_index.push(ix);
             family = db.face(id).and_then(|f| f.families.first().map(|n| n.0.clone())).unwrap_or_default();
         }
         if let Some(fam) = &primary_family {
@@ -132,8 +173,9 @@ impl Fonts {
                     (!b || f.weight.0 >= 600) && (!it || f.style != Style::Normal)
                 });
                 match id.and_then(|id| load_face(&db, id)) {
-                    Some(f) => {
+                    Some((f, ix)) => {
                         fonts.push(f);
+                        face_index.push(ix);
                         styles[slot] = fonts.len() - 1;
                     }
                     None => {
@@ -148,7 +190,7 @@ impl Fonts {
         }
 
         let mut seen = std::collections::HashSet::new();
-        let fallbacks = FALLBACKS
+        let fallbacks = fallback_names()
             .iter()
             .filter(|f| primary_family.as_deref() != Some(**f))
             .filter_map(|f| query(&db, f, false, false))
@@ -162,6 +204,10 @@ impl Fonts {
             styles,
             synth_bold,
             fallbacks,
+            color: vec![false; face_index.len()],
+            face_index,
+            color_cache: HashMap::new(),
+            shape_cache: HashMap::new(),
             char_font: HashMap::new(),
             cache: HashMap::new(),
             line_height,
@@ -196,6 +242,7 @@ impl Fonts {
         self.cell_h = cell_h as u32;
         self.baseline = ((cell_h - natural) / 2.0 + sf.ascent()).round();
         self.cache.clear();
+        self.color_cache.clear();
         self.generation += 1;
     }
 
@@ -211,8 +258,12 @@ impl Fonts {
                 let idx = match self.fallbacks[i].loaded {
                     Some(v) => v,
                     None => {
-                        let v = load_face(&self.db, self.fallbacks[i].id).map(|f| {
+                        let id = self.fallbacks[i].id;
+                        let color = is_color_family(&self.db, id);
+                        let v = load_face(&self.db, id).map(|(f, ix)| {
                             self.fonts.push(f);
+                            self.face_index.push(ix);
+                            self.color.push(color);
                             self.fonts.len() - 1
                         });
                         self.fallbacks[i].loaded = Some(v);
@@ -231,6 +282,93 @@ impl Fonts {
         found
     }
 
+    fn render_gid(&mut self, key: GlyphKey) -> Option<GlyphBitmap> {
+        let slot = key.bold as usize + 2 * key.italic as usize;
+        let fi = self.styles[slot];
+        let synth = self.synth_bold[slot];
+        let font = &self.fonts[fi];
+        let scale = font.pt_to_px_scale(self.px).unwrap_or(self.px.into());
+        let glyph = ab_glyph::GlyphId(key.gid).with_scale_and_position(scale, point(0.0, self.baseline));
+        let outlined = font.outline_glyph(glyph)?;
+        bitmap(&outlined, synth)
+    }
+
+    /// Glyph ids for a run of ligature characters, when the font's
+    /// ligatures change anything: one entry per char, 0 = draw the char
+    /// itself, u16::MAX = covered by a ligature on an earlier char.
+    pub fn ligatures(&mut self, run: &str, bold: bool, italic: bool) -> Option<Vec<u16>> {
+        let slot = bold as usize + 2 * italic as usize;
+        let fi = self.styles[slot];
+        let key = (run.to_string(), fi);
+        if let Some(v) = self.shape_cache.get(&key) {
+            return v.clone();
+        }
+        let r = self.shape(run, fi);
+        if self.shape_cache.len() > 4096 {
+            self.shape_cache.clear();
+        }
+        self.shape_cache.insert(key, r.clone());
+        r
+    }
+
+    fn shape(&self, run: &str, fi: usize) -> Option<Vec<u16>> {
+        let font = &self.fonts[fi];
+        let face = rustybuzz::Face::from_slice(font.as_slice(), self.face_index[fi])?;
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(run);
+        let out = rustybuzz::shape(&face, &[], buf);
+        let starts: Vec<usize> = run.char_indices().map(|(b, _)| b).collect();
+        let mut ids = vec![u16::MAX; starts.len()];
+        let mut changed = false;
+        for g in out.glyph_infos() {
+            let Some(ci) = starts.iter().position(|&b| b == g.cluster as usize) else { continue };
+            if ids[ci] != u16::MAX {
+                continue; // several glyphs for one char: keep the char
+            }
+            let ch = run[starts[ci]..].chars().next().unwrap();
+            let plain = font.glyph_id(ch).0;
+            let gid = g.glyph_id as u16;
+            ids[ci] = if gid == plain { 0 } else { gid };
+            changed |= gid != plain;
+        }
+        if ids.iter().any(|&g| g == u16::MAX) {
+            changed = true;
+        }
+        changed.then_some(ids)
+    }
+
+    /// Color bitmap (emoji) for a character, when a color font draws it.
+    pub fn color_glyph(&mut self, c: char) -> Option<Arc<crate::graphics::ImageData>> {
+        if (c as u32) < 0x2000 {
+            return None;
+        }
+        if let Some(v) = self.color_cache.get(&c) {
+            return v.clone();
+        }
+        let r = self.font_for(c).filter(|&fi| self.color.get(fi).copied().unwrap_or(false)).and_then(|fi| {
+            let font = &self.fonts[fi];
+            let want = (self.cell_h as u16).saturating_mul(2).max(32);
+            let img = font.glyph_raster_image2(font.glyph_id(c), want)?;
+            match img.format {
+                ab_glyph::GlyphImageFormat::Png => {
+                    let dec = image::load_from_memory_with_format(img.data, image::ImageFormat::Png).ok()?.to_rgba8();
+                    crate::graphics::new_image(dec.width(), dec.height(), dec.into_raw())
+                }
+                ab_glyph::GlyphImageFormat::BitmapPremulBgra32 => {
+                    let (w, h) = (img.width as u32, img.height as u32);
+                    let mut px = img.data.to_vec();
+                    for p in px.chunks_exact_mut(4) {
+                        p.swap(0, 2);
+                    }
+                    crate::graphics::new_image(w, h, px)
+                }
+                _ => None,
+            }
+        });
+        self.color_cache.insert(c, r.clone());
+        r
+    }
+
     pub fn glyph(&mut self, key: GlyphKey) -> Option<Arc<GlyphBitmap>> {
         if let Some(g) = self.cache.get(&key) {
             return g.clone();
@@ -242,8 +380,11 @@ impl Fonts {
 
     fn render(&mut self, key: GlyphKey) -> Option<GlyphBitmap> {
         let c = key.c;
-        if c == ' ' || c == '\u{a0}' {
+        if c == ' ' || c == '\u{a0}' || c == '\u{200d}' || ('\u{fe00}'..='\u{fe0f}').contains(&c) {
             return None;
+        }
+        if key.gid != 0 {
+            return self.render_gid(key);
         }
         if let Some(g) = crate::font::boxdraw(c, self.cell_w, self.cell_h) {
             return Some(g);
@@ -269,9 +410,20 @@ impl Fonts {
             adv *= k;
         }
         // Center fallback glyphs horizontally in their cells.
-        let dx = if fi != self.styles[slot] && fi != primary { ((target - adv) / 2.0).max(0.0).round() } else { 0.0 };
+        let mut dx = if fi != self.styles[slot] && fi != primary { ((target - adv) / 2.0).max(0.0).round() } else { 0.0 };
+        if c.width() == Some(0) {
+            // Combining mark drawn at its base cell: zero-advance marks hang
+            // left of their origin, so put the origin at the cell's end.
+            dx = if adv < self.cell_w as f32 * 0.3 { self.cell_w as f32 } else { ((self.cell_w as f32 - adv) / 2.0).round() };
+        }
         let glyph = gid.with_scale_and_position(scale, point(dx, self.baseline));
         let outlined = font.outline_glyph(glyph)?;
+        bitmap(&outlined, synth)
+    }
+}
+
+fn bitmap(outlined: &ab_glyph::OutlinedGlyph, synth: bool) -> Option<GlyphBitmap> {
+    {
         let b = outlined.px_bounds();
         let (w, h) = (b.width().ceil() as u32, b.height().ceil() as u32);
         if w == 0 || h == 0 {
@@ -435,7 +587,7 @@ mod tests {
     fn system_fonts_load() {
         let mut f = Fonts::new(&[], 14.0, 1.2).expect("font");
         assert!(f.cell_w > 0 && f.cell_h > f.cell_w);
-        assert!(f.glyph(GlyphKey { c: 'A', bold: false, italic: false }).is_some());
-        assert!(f.glyph(GlyphKey { c: 'A', bold: true, italic: false }).is_some());
+        assert!(f.glyph(GlyphKey { c: 'A', bold: false, italic: false, gid: 0 }).is_some());
+        assert!(f.glyph(GlyphKey { c: 'A', bold: true, italic: false, gid: 0 }).is_some());
     }
 }

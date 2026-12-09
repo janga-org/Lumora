@@ -401,7 +401,7 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
     let scale = if cfg.fb_font_size > 0.0 { cfg.fb_font_size / cfg.font_size.max(1.0) } else { 1.0 };
     let geom = Geom { width: w as i32, height: h as i32, scale, bar_left: 0.0, always_bar: true, window_buttons: false };
     let mut core = Core::new(cfg, program, args, wake, geom)?;
-    core.renderer_info = format!("CPU · 프레임버퍼 {} ({}x{}, {}bpp)", dev, w, h, fb.var.bits_per_pixel);
+    core.renderer_info = format!("CPU · {} {} ({}x{}, {}bpp)", crate::i18n::t("framebuffer"), dev, w, h, fb.var.bits_per_pixel);
 
     let _console = Console::enter();
     let mut scratch = vec![0u32; w * h];
@@ -445,7 +445,12 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
             libc::pollfd { fd: wake_r.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: mfd, events: libc::POLLIN, revents: 0 },
         ];
-        let n = unsafe { libc::poll(pfd.as_mut_ptr(), 3, 1000) };
+        // image animations need timed redraws
+        let timeout = match core.tick() {
+            Some(t) => t.saturating_duration_since(std::time::Instant::now()).as_millis().min(1000) as i32,
+            None => 1000,
+        };
+        let n = unsafe { libc::poll(pfd.as_mut_ptr(), 3, timeout) };
         if n < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;

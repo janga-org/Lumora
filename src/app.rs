@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use crate::i18n::t;
 use crate::config::Config;
 use crate::font::Fonts;
 use crate::input::{self, Action, Binding, Key, Mods, Named};
@@ -45,6 +46,8 @@ pub struct Out {
     pub paste: bool,
     /// Fonts or decorations changed: the front end may need to resize.
     pub fonts_changed: bool,
+    /// UI language changed: rebuild native menus.
+    pub menus_changed: bool,
 }
 
 /// Window geometry the front end provides (physical pixels).
@@ -106,10 +109,130 @@ pub struct Core {
     last_click: Option<Click>,
     wheel_accum: f64,
     hover_key: u64,
+    /// Find bar state (search in the active pane).
+    pub find: Option<Find>,
+    /// Link under the pointer while the link modifier is held.
+    link_hover: Option<(PaneId, i64, usize, usize, String)>,
+    last_notify: Option<Instant>,
+}
+
+pub struct Find {
+    pub query: String,
+    pub matches: Vec<crate::term::Match>,
+    pub current: Option<usize>,
+    pane: PaneId,
+}
+
+/// Modifier that turns text links into clickable links (⌘ on macOS, Ctrl elsewhere).
+fn link_mod(m: &Mods) -> bool {
+    if cfg!(target_os = "macos") {
+        m.sup
+    } else {
+        m.ctrl
+    }
+}
+
+/// Open a link with the system's handler. Only well-known schemes are
+/// accepted: links come from programs running in the terminal.
+pub fn open_link(url: &str) {
+    let ok = ["http://", "https://", "file://", "ftp://", "mailto:"].iter().any(|s| url.len() > s.len() && url.to_ascii_lowercase().starts_with(s));
+    if !ok || url.chars().any(|c| c.is_control()) {
+        log::warn!("refusing to open link: {:?}", url);
+        return;
+    }
+    let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let r = std::process::Command::new(prog)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = r {
+        log::warn!("{}: {}", prog, e);
+    }
+}
+
+/// Show a desktop notification (OSC 9 / 777). Text is passed as arguments,
+/// never through a shell.
+fn notify(title: &str, body: &str) {
+    let r = if cfg!(target_os = "macos") {
+        std::process::Command::new("osascript")
+            .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    } else {
+        std::process::Command::new("notify-send")
+            .args(["--app-name=Lumora", "--", title, body])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+    if let Err(e) = r {
+        log::info!("notification: {}", e);
+    }
+}
+
+/// Font work the scene cannot do: color emoji become images and runs of
+/// ligature characters are shaped.
+fn finish_layer(fonts: &mut Fonts, l: &mut crate::scene::Layer, cw: i32, ch: i32, ligatures: bool) {
+    use unicode_width::UnicodeWidthChar;
+    let mut keep = Vec::with_capacity(l.glyphs.len());
+    for g in l.glyphs.drain(..) {
+        if let Some(img) = fonts.color_glyph(g.key.c) {
+            let bw = if g.key.c.width() == Some(2) { cw * 2 } else { cw };
+            let s = bw.min(ch);
+            l.images.push(crate::scene::ImageDraw { img, x: g.x + (bw - s) / 2, y: g.y + (ch - s) / 2, w: s, h: s, clip: Rect { x: g.x, y: g.y, w: bw, h: ch } });
+        } else {
+            keep.push(g);
+        }
+    }
+    l.glyphs = keep;
+    if !ligatures {
+        return;
+    }
+    let lig = crate::font::ligature_char;
+    let n = l.glyphs.len();
+    let mut drop = vec![false; n];
+    let mut i = 0;
+    while i < n {
+        let g = &l.glyphs[i];
+        if !lig(g.key.c) || g.key.gid != 0 {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n {
+            let (p, q) = (&l.glyphs[j - 1], &l.glyphs[j]);
+            if !lig(q.key.c) || q.y != p.y || q.x != p.x + cw || q.key.bold != g.key.bold || q.key.italic != g.key.italic {
+                break;
+            }
+            j += 1;
+        }
+        if j - i >= 2 {
+            let run: String = l.glyphs[i..j].iter().map(|g| g.key.c).collect();
+            if let Some(ids) = fonts.ligatures(&run, g.key.bold, g.key.italic) {
+                for (k, id) in ids.iter().enumerate() {
+                    match *id {
+                        u16::MAX => drop[i + k] = true,
+                        0 => {}
+                        id => l.glyphs[i + k].key.gid = id,
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    let mut k = 0;
+    l.glyphs.retain(|_| {
+        k += 1;
+        !drop[k - 1]
+    });
 }
 
 impl Core {
     pub fn new(cfg: Config, program: String, args: Vec<String>, wake: Wake, geom: Geom) -> Result<Core, String> {
+        crate::i18n::set(crate::i18n::Lang::parse(&cfg.language));
         let fonts = Fonts::new(&cfg.font_family, cfg.font_size * geom.scale, cfg.line_height)?;
         let pal = Palette::from_config(&cfg);
         let spawn = SpawnConfig { program: program.clone(), args, scrollback: cfg.scrollback_lines, fg: pal.fg, bg: pal.bg };
@@ -133,6 +256,9 @@ impl Core {
             drag: Drag::None,
             last_click: None,
             wheel_accum: 0.0,
+            find: None,
+            link_hover: None,
+            last_notify: None,
             hover_key: 0,
         };
         core.mux.metrics = core.metrics();
@@ -202,7 +328,20 @@ impl Core {
             hover,
             drop_hint,
             dragging_tab,
+            matches: self.find.as_ref().filter(|f| Some(f.pane) == self.mux.active_pane_id()).map(|f| f.matches.as_slice()).unwrap_or(&[]),
+            current_match: self.find.as_ref().and_then(|f| f.current),
+            link: self.link_hover.as_ref().map(|l| (l.0, l.1, l.2, l.3)),
         });
+        let m = self.mux.metrics;
+        if let Some(l) = f.layers.first_mut() {
+            finish_layer(&mut self.fonts, l, m.cell_w, m.cell_h, self.cfg.ligatures);
+        }
+        if let Some(fd) = &self.find {
+            let area = self.mux.active_pane_id().and_then(|id| self.mux.layout.panes.iter().find(|(p, _)| *p == id).map(|(_, r)| *r));
+            if let Some(area) = area {
+                f.layers.push(crate::ui::draw_find(&self.pal, area, m.cell_w, m.cell_h, self.geom.scale, &fd.query, fd.current, fd.matches.len()));
+            }
+        }
         if let Some(l) = self.ui.draw(&self.pal, &self.cfg) {
             f.layers.push(l);
         }
@@ -212,6 +351,33 @@ impl Core {
     // ---- terminal I/O ----------------------------------------------------------
 
     pub fn write_active(&mut self, bytes: &[u8]) {
+        if self.find.is_some() {
+            self.find_input(&String::from_utf8_lossy(bytes));
+            return;
+        }
+        // Tektronix GIN: the key is answered with the crosshair position
+        if let Some(id) = self.mux.active_pane_id() {
+            let rect = self.mux.layout.panes.iter().find(|(p, _)| *p == id).map(|(_, r)| *r);
+            let pad = self.mux.metrics.padding;
+            if let (Some(p), Some(rect)) = (self.mux.panes.get_mut(&id), rect) {
+                let reply = {
+                    let mut t = p.term.lock().unwrap();
+                    if t.tek_gin() && !bytes.is_empty() {
+                        let (cw, ch) = t.vector.as_ref().map(|c| (c.width, c.height)).unwrap_or((4096.0, 3120.0));
+                        let (vr, s) = scene::vector_rect(rect, pad, cw, ch);
+                        let (mx, my) = if vr.contains(self.cursor.0, self.cursor.1) { self.cursor } else { (vr.x + vr.w / 2, vr.y + vr.h / 2) };
+                        Some(t.gin_report(bytes[0], (mx - vr.x) as f32 / s, (my - vr.y) as f32 / s))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(r) = reply {
+                    p.write(&r);
+                    self.out.redraw = true;
+                    return;
+                }
+            }
+        }
         if let Some(p) = self.mux.active_pane() {
             {
                 let mut t = p.term.lock().unwrap();
@@ -230,6 +396,11 @@ impl Core {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.find.is_some() {
+            let line = text.lines().next().unwrap_or("").to_string();
+            self.find_input(&line);
+            return;
+        }
         if let Some(p) = self.mux.active_pane() {
             p.term.lock().unwrap().display_offset = 0;
             p.paste(text);
@@ -262,6 +433,25 @@ impl Core {
     /// Handle a key press. Returns true when consumed (overlay or binding);
     /// otherwise the front end encodes it for the terminal.
     pub fn key(&mut self, key: Option<&Key>) -> bool {
+        if self.find.is_some() && !self.ui.is_open() {
+            if let Some(Key::Named(n)) = key {
+                match n {
+                    Named::Escape => self.find = None,
+                    Named::Enter | Named::Down if !self.mods.shift => self.find_step(1),
+                    Named::Enter | Named::Up => self.find_step(-1),
+                    Named::Down => self.find_step(1),
+                    Named::Backspace => {
+                        if let Some(f) = &mut self.find {
+                            f.query.pop();
+                        }
+                        self.find_refresh(true);
+                    }
+                    _ => {}
+                }
+                self.out.redraw = true;
+                return true;
+            }
+        }
         if self.ui.is_open() {
             if let Some(k) = key {
                 let r = self.ui.key(k, &mut self.cfg);
@@ -318,6 +508,13 @@ impl Core {
                 Ok(())
             }
             Action::SelectAll => Ok(self.select_all()),
+            Action::Find => {
+                if self.find.is_none() {
+                    let pane = self.mux.active_pane_id().unwrap_or(0);
+                    self.find = Some(Find { query: String::new(), matches: Vec::new(), current: None, pane });
+                }
+                Ok(())
+            }
             Action::FontBigger => Ok(self.set_font_size(self.font_size + 1.0)),
             Action::FontSmaller => Ok(self.set_font_size(self.font_size - 1.0)),
             Action::FontReset => Ok(self.set_font_size(self.cfg.font_size)),
@@ -406,10 +603,12 @@ impl Core {
             }
             Cmd::MergeTabs(a, b) => self.merge_tabs(a, b),
             Cmd::MoveTab(a, b) => self.mux.move_tab(a, b),
+            Cmd::OpenLink(url) => open_link(&url),
+            Cmd::CopyLink(url) => self.out.copy = Some(url),
             Cmd::EditConfig => {
                 if !self.cfg.path.exists() {
                     if let Err(e) = self.cfg.save() {
-                        self.ui.set_status(format!("만들 수 없음: {}", e), false);
+                        self.ui.set_status(crate::i18n::tf("Could not create: {}", &[&e]), false);
                         return;
                     }
                 }
@@ -429,8 +628,8 @@ impl Core {
                 let mut c = self.cfg.clone();
                 c.font_size = self.cfg.font_size;
                 match c.save() {
-                    Ok(()) => self.ui.set_status(format!("저장했습니다: {}", self.cfg.path.display()), true),
-                    Err(e) => self.ui.set_status(format!("저장하지 못했습니다: {}", e), false),
+                    Ok(()) => self.ui.set_status(crate::i18n::tf("Saved: {}", &[&self.cfg.path.display()]), true),
+                    Err(e) => self.ui.set_status(crate::i18n::tf("Could not save: {}", &[&e]), false),
                 }
             }
             Cmd::ResetConfig => {
@@ -438,7 +637,7 @@ impl Core {
                 let keys = self.cfg.keys.clone();
                 let cfg = Config { path, keys, ..Config::default() };
                 self.apply_config(cfg);
-                self.ui.set_status("기본값으로 되돌렸습니다 (저장하면 유지됩니다)".into(), false);
+                self.ui.set_status(t("Defaults restored (save to keep them)").into(), false);
             }
         }
         self.out.redraw = true;
@@ -446,7 +645,11 @@ impl Core {
 
     /// Replace the whole configuration and apply what can change live.
     pub fn apply_config(&mut self, cfg: Config) {
-        let fonts = cfg.font_family != self.cfg.font_family || cfg.line_height != self.cfg.line_height || cfg.font_size != self.cfg.font_size;
+        let fonts = cfg.font_family != self.cfg.font_family || cfg.line_height != self.cfg.line_height || cfg.font_size != self.cfg.font_size || cfg.ligatures != self.cfg.ligatures || cfg.language != self.cfg.language;
+        if cfg.language != self.cfg.language {
+            crate::i18n::set(crate::i18n::Lang::parse(&cfg.language));
+            self.out.menus_changed = true;
+        }
         self.cfg = cfg;
         self.bindings = input::bindings(&self.cfg.keys);
         self.apply(Apply::Colors);
@@ -474,6 +677,11 @@ impl Core {
             Apply::Layout => self.relayout(),
             Apply::Other => self.mux.set_spawn_colors(self.pal.fg, self.pal.bg, self.cfg.scrollback_lines),
             Apply::Restart => {}
+            Apply::Language => {
+                self.out.menus_changed = true;
+                // CJK fallback order follows the language
+                self.apply(Apply::Fonts);
+            }
         }
         self.out.redraw = true;
     }
@@ -484,7 +692,7 @@ impl Core {
             UiResult::Changed(a) => {
                 self.apply(a);
                 if a == Apply::Restart {
-                    self.ui.set_status("이 설정은 저장한 뒤 Lumora 를 다시 시작하면 적용됩니다".into(), false);
+                    self.ui.set_status(t("Takes effect after saving and restarting Lumora").into(), false);
                 }
             }
             UiResult::Handled | UiResult::Ignored => {}
@@ -499,88 +707,166 @@ impl Core {
         self.relayout();
     }
 
+    /// Text typed while the find bar is open.
+    fn find_input(&mut self, text: &str) {
+        let Some(f) = &mut self.find else { return };
+        for c in text.chars() {
+            match c {
+                '\x7f' | '\x08' => {
+                    f.query.pop();
+                }
+                '\r' | '\n' => {}
+                '\x1b' => {
+                    self.find = None;
+                    self.out.redraw = true;
+                    return;
+                }
+                c if !c.is_control() && f.query.chars().count() < 200 => f.query.push(c),
+                _ => {}
+            }
+        }
+        self.find_refresh(true);
+    }
+
+    /// Search again (the text or the pane changed). `jump` selects the hit
+    /// nearest the bottom of the view and scrolls to it.
+    fn find_refresh(&mut self, jump: bool) {
+        let Some(id) = self.mux.active_pane_id() else { return };
+        let Some(f) = &mut self.find else { return };
+        f.pane = id;
+        let Some(p) = self.mux.panes.get(&id) else { return };
+        let mut t = p.term.lock().unwrap();
+        f.matches = t.find(&f.query, 5000);
+        if f.matches.is_empty() {
+            f.current = None;
+        } else if jump || f.current.map(|c| c >= f.matches.len()).unwrap_or(true) {
+            let bottom = t.top_visible_abs() + t.rows as i64;
+            let k = f.matches.iter().rposition(|m| m.abs < bottom).unwrap_or(f.matches.len() - 1);
+            f.current = Some(k);
+            if jump {
+                t.reveal(f.matches[k].abs);
+            }
+        }
+        self.out.redraw = true;
+    }
+
+    fn find_step(&mut self, d: isize) {
+        self.find_refresh(false);
+        let Some(f) = &mut self.find else { return };
+        let n = f.matches.len();
+        if n == 0 {
+            return;
+        }
+        let k = (f.current.map(|c| c as isize).unwrap_or(0) + d).rem_euclid(n as isize) as usize;
+        f.current = Some(k);
+        let abs = f.matches[k].abs;
+        if let Some(p) = self.mux.panes.get(&f.pane) {
+            p.term.lock().unwrap().reveal(abs);
+        }
+    }
+
+    /// Link under a screen position (for the link modifier and the pane menu).
+    fn link_at(&self, x: i32, y: i32) -> Option<(PaneId, i64, usize, usize, String)> {
+        let (id, col, row) = self.mux.hit(x, y)?;
+        let t = self.mux.panes.get(&id)?.term.lock().unwrap();
+        let abs = t.top_visible_abs() + row as i64;
+        let (url, a, b) = t.link_at(abs, col)?;
+        Some((id, abs, a, b, url))
+    }
+
     fn about_info(&self) -> Vec<(String, String)> {
         let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
         vec![
-            ("그리기".into(), self.renderer_info.clone()),
-            ("글꼴".into(), format!("{} {}pt", self.fonts.family, self.font_size)),
-            ("시스템".into(), os),
-            ("설정 파일".into(), self.cfg.path.display().to_string()),
-            ("라이선스".into(), "MIT".into()),
-            ("저장소".into(), "gitea.janga.net/janga/Lumora".into()),
-            ("라이브러리".into(), "winit · wgpu · softbuffer · ab_glyph · fontdb".into()),
+            (t("Renderer").into(), self.renderer_info.clone()),
+            (t("Font").into(), format!("{} {}pt", self.fonts.family, self.font_size)),
+            (t("System").into(), os),
+            (t("Config file").into(), self.cfg.path.display().to_string()),
+            (t("License").into(), "MIT".into()),
+            (t("Libraries").into(), "winit · wgpu · softbuffer · ab_glyph · fontdb".into()),
             ("".into(), "image · arboard · serde · toml · muda".into()),
         ]
     }
 
     // ---- menus -------------------------------------------------------------------
 
-    fn item(&self, label: &str, a: Action) -> MenuItem {
-        MenuItem::new(label, self.shortcut(a), Cmd::Act(a))
+    fn item(&self, label: &'static str, a: Action) -> MenuItem {
+        MenuItem::new(t(label), self.shortcut(a), Cmd::Act(a))
     }
 
     pub fn main_menu(&self) -> Vec<MenuItem> {
         let multi_pane = self.mux.tabs.get(self.mux.active_tab).map(|t| t.panes().len() > 1).unwrap_or(false);
         let multi_tab = self.mux.tabs.len() > 1;
         let mut v = vec![
-            self.item("새 탭", Action::NewTab),
-            self.item("좌우로 나누기", Action::SplitHorizontal),
-            self.item("위아래로 나누기", Action::SplitVertical),
+            self.item("New Tab", Action::NewTab),
+            self.item("Split Left/Right", Action::SplitHorizontal),
+            self.item("Split Top/Bottom", Action::SplitVertical),
         ];
-        v.push(if multi_tab { self.item("이 탭을 옆 탭과 합치기", Action::MergeTab) } else { MenuItem::disabled("이 탭을 옆 탭과 합치기") });
-        v.push(if multi_pane { self.item("이 창을 새 탭으로 분리", Action::DetachPane) } else { MenuItem::disabled("이 창을 새 탭으로 분리") });
+        v.push(if multi_tab { self.item("Merge Tab with Neighbour", Action::MergeTab) } else { MenuItem::disabled(t("Merge Tab with Neighbour")) });
+        v.push(if multi_pane { self.item("Move Pane to New Tab", Action::DetachPane) } else { MenuItem::disabled(t("Move Pane to New Tab")) });
         v.extend([
             MenuItem::sep(),
-            self.item("글자 크게", Action::FontBigger),
-            self.item("글자 작게", Action::FontSmaller),
-            self.item("글자 원래 크기", Action::FontReset),
-            self.item("전체 화면", Action::ToggleFullscreen),
+            self.item("Bigger Text", Action::FontBigger),
+            self.item("Smaller Text", Action::FontSmaller),
+            self.item("Actual Text Size", Action::FontReset),
+            self.item("Full Screen", Action::ToggleFullscreen),
             MenuItem::sep(),
-            self.item("환경설정…", Action::Preferences),
-            MenuItem::new("설정 파일 편집", String::new(), Cmd::EditConfig),
-            MenuItem::new("설정 파일 다시 읽기", String::new(), Cmd::ReloadConfig),
+            self.item("Preferences…", Action::Preferences),
+            MenuItem::new(t("Edit Configuration File"), String::new(), Cmd::EditConfig),
+            MenuItem::new(t("Reload Configuration File"), String::new(), Cmd::ReloadConfig),
             MenuItem::sep(),
-            self.item("매뉴얼", Action::Manual),
-            self.item("Lumora 정보", Action::About),
+            self.item("Manual", Action::Manual),
+            self.item("About Lumora", Action::About),
             MenuItem::sep(),
-            self.item("끝내기", Action::Quit),
+            self.item("Quit", Action::Quit),
         ]);
         v
     }
 
     fn pane_menu(&self) -> Vec<MenuItem> {
+        let mut v = Vec::new();
+        if let Some((.., url)) = self.link_at(self.cursor.0, self.cursor.1) {
+            v.push(MenuItem::new(t("Open Link"), String::new(), Cmd::OpenLink(url.clone())));
+            v.push(MenuItem::new(t("Copy Link"), String::new(), Cmd::CopyLink(url)));
+            v.push(MenuItem::sep());
+        }
+        v.extend(self.pane_menu_base());
+        v
+    }
+
+    fn pane_menu_base(&self) -> Vec<MenuItem> {
         let multi_pane = self.mux.tabs.get(self.mux.active_tab).map(|t| t.panes().len() > 1).unwrap_or(false);
         let has_sel = self.mux.active_pane_id().and_then(|id| self.mux.panes.get(&id)).and_then(|p| p.selection).is_some();
         let mut v = vec![
-            if has_sel { self.item("복사", Action::Copy) } else { MenuItem::disabled("복사") },
-            self.item("붙여넣기", Action::Paste),
-            self.item("모두 선택", Action::SelectAll),
+            if has_sel { self.item("Copy", Action::Copy) } else { MenuItem::disabled(t("Copy")) },
+            self.item("Paste", Action::Paste),
+            self.item("Select All", Action::SelectAll),
+            self.item("Find…", Action::Find),
             MenuItem::sep(),
-            self.item("좌우로 나누기", Action::SplitHorizontal),
-            self.item("위아래로 나누기", Action::SplitVertical),
+            self.item("Split Left/Right", Action::SplitHorizontal),
+            self.item("Split Top/Bottom", Action::SplitVertical),
         ];
         if multi_pane {
-            v.push(self.item("이 창을 새 탭으로 분리", Action::DetachPane));
+            v.push(self.item("Move Pane to New Tab", Action::DetachPane));
         }
         v.extend([
-            self.item("이 창 닫기", Action::ClosePane),
+            self.item("Close Pane", Action::ClosePane),
             MenuItem::sep(),
-            self.item("스크롤백 지우기", Action::ClearScrollback),
+            self.item("Clear Scrollback", Action::ClearScrollback),
             MenuItem::sep(),
-            self.item("환경설정…", Action::Preferences),
-            self.item("매뉴얼", Action::Manual),
+            self.item("Preferences…", Action::Preferences),
+            self.item("Manual", Action::Manual),
         ]);
         v
     }
 
     fn tab_menu(&self, i: usize) -> Vec<MenuItem> {
         let n = self.mux.tabs.len();
-        let mut v = vec![self.item("새 탭", Action::NewTab), MenuItem::new("이 탭 닫기", String::new(), Cmd::CloseTab(i)), MenuItem::sep()];
-        v.push(if i > 0 { MenuItem::new("왼쪽 탭과 합치기", String::new(), Cmd::MergeTabs(i, i - 1)) } else { MenuItem::disabled("왼쪽 탭과 합치기") });
-        v.push(if i + 1 < n { MenuItem::new("오른쪽 탭과 합치기", String::new(), Cmd::MergeTabs(i, i + 1)) } else { MenuItem::disabled("오른쪽 탭과 합치기") });
+        let mut v = vec![self.item("New Tab", Action::NewTab), MenuItem::new(t("Close Tab"), String::new(), Cmd::CloseTab(i)), MenuItem::sep()];
+        v.push(if i > 0 { MenuItem::new(t("Merge with Left Tab"), String::new(), Cmd::MergeTabs(i, i - 1)) } else { MenuItem::disabled(t("Merge with Left Tab")) });
+        v.push(if i + 1 < n { MenuItem::new(t("Merge with Right Tab"), String::new(), Cmd::MergeTabs(i, i + 1)) } else { MenuItem::disabled(t("Merge with Right Tab")) });
         v.push(MenuItem::sep());
-        v.push(if i > 0 { MenuItem::new("왼쪽으로 옮기기", String::new(), Cmd::MoveTab(i, i - 1)) } else { MenuItem::disabled("왼쪽으로 옮기기") });
-        v.push(if i + 1 < n { MenuItem::new("오른쪽으로 옮기기", String::new(), Cmd::MoveTab(i, i + 1)) } else { MenuItem::disabled("오른쪽으로 옮기기") });
+        v.push(if i > 0 { MenuItem::new(t("Move Left"), String::new(), Cmd::MoveTab(i, i - 1)) } else { MenuItem::disabled(t("Move Left")) });
+        v.push(if i + 1 < n { MenuItem::new(t("Move Right"), String::new(), Cmd::MoveTab(i, i + 1)) } else { MenuItem::disabled(t("Move Right")) });
         v
     }
 
@@ -685,6 +971,12 @@ impl Core {
         if button == Button::Left {
             if let Some(d) = self.divider_at(x, y) {
                 self.drag = Drag::Divider(d);
+                return;
+            }
+        }
+        if button == Button::Left && link_mod(&self.mods) {
+            if let Some((.., url)) = self.link_at(x, y) {
+                open_link(&url);
                 return;
             }
         }
@@ -883,7 +1175,20 @@ impl Core {
                 self.mux.panes.get_mut(&id).unwrap().write(&bytes);
             }
         }
+        if let Some(p) = self.mux.active_pane() {
+            if p.term.lock().unwrap().tek_gin() {
+                self.out.redraw = true; // the crosshair follows the pointer
+            }
+        }
+        let lh = if link_mod(&self.mods) && matches!(self.drag, Drag::None) { self.link_at(x, y) } else { None };
+        if lh.as_ref().map(|l| (l.0, l.1, l.2)) != self.link_hover.as_ref().map(|l| (l.0, l.1, l.2)) {
+            self.link_hover = lh;
+            self.out.redraw = true;
+        }
         self.update_pointer();
+        if self.link_hover.is_some() {
+            self.pointer = Pointer::Hand;
+        }
         let key = self.hover_key();
         if key != self.hover_key {
             self.hover_key = key;
@@ -1019,9 +1324,35 @@ impl Core {
             if std::mem::take(&mut t.bell) {
                 bell = true;
             }
+            if let Some((title, body)) = t.notify.take() {
+                let now = Instant::now();
+                if self.last_notify.map(|l| now.duration_since(l).as_millis() > 1000).unwrap_or(true) {
+                    self.last_notify = Some(now);
+                    notify(&title, &body);
+                }
+            }
+        }
+        if self.find.as_ref().map(|f| !f.query.is_empty()).unwrap_or(false) {
+            self.find_refresh(false);
         }
         self.out.redraw = true;
         bell
+    }
+
+    /// Advance image animations; returns when to call again.
+    pub fn tick(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        for p in self.mux.panes.values() {
+            let (changed, n) = p.term.lock().unwrap().tick(now);
+            if changed {
+                self.out.redraw = true;
+            }
+            if let Some(n) = n {
+                next = Some(next.map(|m| m.min(n)).unwrap_or(n));
+            }
+        }
+        next
     }
 
     pub fn title(&self) -> String {

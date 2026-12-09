@@ -72,6 +72,8 @@ struct WinState {
     /// Lumora draws the window decorations (borderless window).
     own_decorations: bool,
     integrated: bool,
+    /// UI language changed: rebuild the menu bar.
+    menus_dirty: bool,
 }
 
 impl WinState {
@@ -128,6 +130,9 @@ impl WinState {
                 self.window.set_fullscreen(fs);
                 let g = self.geom();
                 self.core.set_geom(g);
+            }
+            if out.menus_changed {
+                self.menus_dirty = true;
             }
             if out.redraw {
                 self.window.request_redraw();
@@ -287,7 +292,7 @@ impl App {
         };
         let mut core = Core::new(cfg.clone(), self.launch.program.clone(), self.launch.args.clone(), self.wake_fn(), geom)?;
         core.renderer_info = renderer.info();
-        let mut st = WinState { window, renderer, core, mods: ModifiersState::empty(), clipboard: arboard::Clipboard::new().ok(), last_title: String::new(), ime: true, own_decorations, integrated };
+        let mut st = WinState { window, renderer, core, mods: ModifiersState::empty(), clipboard: arboard::Clipboard::new().ok(), last_title: String::new(), ime: true, own_decorations, integrated, menus_dirty: false };
         let g = st.geom();
         st.core.set_geom(g);
         Ok(st)
@@ -340,6 +345,11 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        if self.st.as_ref().map(|s| s.menus_dirty).unwrap_or(false) {
+            self.st.as_mut().unwrap().menus_dirty = false;
+            #[cfg(target_os = "macos")]
+            self.install_menu();
+        }
         let Some(st) = self.st.as_mut() else { return };
         let title = st.core.title();
         if title != st.last_title {
@@ -395,6 +405,16 @@ impl ApplicationHandler<UserEvent> for App {
                 el.exit();
             }
         }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let Some(st) = self.st.as_mut() else { return };
+        // image animations (Kitty a=f / a=a) need timed redraws
+        match st.core.tick() {
+            Some(t) => el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(t)),
+            None => el.set_control_flow(winit::event_loop::ControlFlow::Wait),
+        }
+        st.flush(el);
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
@@ -560,6 +580,8 @@ mod mac_menu {
         })
     }
 
+    use crate::i18n::t;
+
     fn item(core: &Core, label: &str, a: Action, name: &str) -> MenuItem {
         let acc = binding_for(&core.bindings, a).and_then(|b| {
             // only Command shortcuts go to the menu; others stay with the terminal
@@ -586,57 +608,58 @@ mod mac_menu {
         let menu = Menu::new();
         let app = Submenu::new("Lumora", true);
         e(app.append_items(&[
-            &item(core, "Lumora 정보", Action::About, "about"),
+            &item(core, t("About Lumora"), Action::About, "about"),
             &PredefinedMenuItem::separator(),
-            &item(core, "환경설정…", Action::Preferences, "preferences"),
-            &MenuItem::with_id("c:edit_config", "설정 파일 편집", true, None),
-            &MenuItem::with_id("c:reload_config", "설정 파일 다시 읽기", true, None),
+            &item(core, t("Preferences…"), Action::Preferences, "preferences"),
+            &MenuItem::with_id("c:edit_config", t("Edit Configuration File"), true, None),
+            &MenuItem::with_id("c:reload_config", t("Reload Configuration File"), true, None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Lumora 가리기")),
-            &PredefinedMenuItem::hide_others(Some("기타 가리기")),
-            &PredefinedMenuItem::show_all(Some("모두 보기")),
+            &PredefinedMenuItem::hide(Some(t("Hide Lumora"))),
+            &PredefinedMenuItem::hide_others(Some(t("Hide Others"))),
+            &PredefinedMenuItem::show_all(Some(t("Show All"))),
             &PredefinedMenuItem::separator(),
-            &item(core, "Lumora 끝내기", Action::Quit, "quit"),
+            &item(core, t("Quit Lumora"), Action::Quit, "quit"),
         ]))?;
-        let shell = Submenu::new("셸", true);
+        let shell = Submenu::new(t("Shell"), true);
         e(shell.append_items(&[
-            &item(core, "새 탭", Action::NewTab, "new_tab"),
-            &item(core, "좌우로 나누기", Action::SplitHorizontal, "split_horizontal"),
-            &item(core, "위아래로 나누기", Action::SplitVertical, "split_vertical"),
+            &item(core, t("New Tab"), Action::NewTab, "new_tab"),
+            &item(core, t("Split Left/Right"), Action::SplitHorizontal, "split_horizontal"),
+            &item(core, t("Split Top/Bottom"), Action::SplitVertical, "split_vertical"),
             &PredefinedMenuItem::separator(),
-            &item(core, "이 창을 새 탭으로 분리", Action::DetachPane, "detach_pane"),
-            &item(core, "이 탭을 옆 탭과 합치기", Action::MergeTab, "merge_tab"),
+            &item(core, t("Move Pane to New Tab"), Action::DetachPane, "detach_pane"),
+            &item(core, t("Merge Tab with Neighbour"), Action::MergeTab, "merge_tab"),
             &PredefinedMenuItem::separator(),
-            &item(core, "창(분할) 닫기", Action::ClosePane, "close_pane"),
-            &item(core, "탭 닫기", Action::CloseTab, "close_tab"),
+            &item(core, t("Close Pane"), Action::ClosePane, "close_pane"),
+            &item(core, t("Close Tab"), Action::CloseTab, "close_tab"),
         ]))?;
-        let edit = Submenu::new("편집", true);
+        let edit = Submenu::new(t("Edit"), true);
         e(edit.append_items(&[
-            &item(core, "복사", Action::Copy, "copy"),
-            &item(core, "붙여넣기", Action::Paste, "paste"),
-            &item(core, "모두 선택", Action::SelectAll, "select_all"),
+            &item(core, t("Copy"), Action::Copy, "copy"),
+            &item(core, t("Paste"), Action::Paste, "paste"),
+            &item(core, t("Select All"), Action::SelectAll, "select_all"),
+            &item(core, t("Find…"), Action::Find, "find"),
             &PredefinedMenuItem::separator(),
-            &item(core, "스크롤백 지우기", Action::ClearScrollback, "clear_scrollback"),
+            &item(core, t("Clear Scrollback"), Action::ClearScrollback, "clear_scrollback"),
         ]))?;
-        let view = Submenu::new("보기", true);
+        let view = Submenu::new(t("View"), true);
         e(view.append_items(&[
-            &item(core, "글자 크게", Action::FontBigger, "font_bigger"),
-            &item(core, "글자 작게", Action::FontSmaller, "font_smaller"),
-            &item(core, "글자 원래 크기", Action::FontReset, "font_reset"),
+            &item(core, t("Bigger Text"), Action::FontBigger, "font_bigger"),
+            &item(core, t("Smaller Text"), Action::FontSmaller, "font_smaller"),
+            &item(core, t("Actual Text Size"), Action::FontReset, "font_reset"),
             &PredefinedMenuItem::separator(),
-            &item(core, "전체 화면", Action::ToggleFullscreen, "toggle_fullscreen"),
+            &item(core, t("Full Screen"), Action::ToggleFullscreen, "toggle_fullscreen"),
         ]))?;
-        let window = Submenu::new("윈도우", true);
+        let window = Submenu::new(t("Window"), true);
         e(window.append_items(&[
-            &PredefinedMenuItem::minimize(Some("최소화")),
+            &PredefinedMenuItem::minimize(Some(t("Minimize"))),
             &PredefinedMenuItem::separator(),
-            &item(core, "다음 탭", Action::NextTab, "next_tab"),
-            &item(core, "이전 탭", Action::PrevTab, "prev_tab"),
-            &item(core, "다음 창(분할)", Action::NextPane, "next_pane"),
-            &item(core, "이전 창(분할)", Action::PrevPane, "prev_pane"),
+            &item(core, t("Next Tab"), Action::NextTab, "next_tab"),
+            &item(core, t("Previous Tab"), Action::PrevTab, "prev_tab"),
+            &item(core, t("Next Pane"), Action::NextPane, "next_pane"),
+            &item(core, t("Previous Pane"), Action::PrevPane, "prev_pane"),
         ]))?;
-        let help = Submenu::new("도움말", true);
-        e(help.append_items(&[&item(core, "Lumora 매뉴얼", Action::Manual, "manual")]))?;
+        let help = Submenu::new(t("Help"), true);
+        e(help.append_items(&[&item(core, t("Lumora Manual"), Action::Manual, "manual")]))?;
         e(menu.append_items(&[&app, &shell, &edit, &view, &window, &help]))?;
         window.set_as_windows_menu_for_nsapp();
         help.set_as_help_menu_for_nsapp();

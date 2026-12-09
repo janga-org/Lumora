@@ -10,19 +10,22 @@ use crate::input::{Action, Key, Named};
 use crate::mux::Rect;
 use crate::scene::{alpha, mix, push_label, rgba, ui_units, ImageDraw, Layer, Palette};
 
+use crate::i18n::{self, t, tf, Lang, LANGS};
+
 pub const MANUAL_EN: &str = include_str!("../docs/MANUAL.md");
+pub const MANUAL_ZH: &str = include_str!("../docs/MANUAL.zh.md");
+pub const MANUAL_JA: &str = include_str!("../docs/MANUAL.ja.md");
+pub const MANUAL_VI: &str = include_str!("../docs/MANUAL.vi.md");
 pub const MANUAL_KO: &str = include_str!("../docs/MANUAL.ko.md");
 
-/// Korean unless the locale says otherwise (the UI itself is Korean).
-fn prefer_korean() -> bool {
-    for v in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(l) = std::env::var(v) {
-            if !l.is_empty() && l != "C" && l != "POSIX" && !l.starts_with("C.") {
-                return l.starts_with("ko");
-            }
-        }
+fn manual_text(l: Lang) -> &'static str {
+    match l {
+        Lang::En => MANUAL_EN,
+        Lang::Zh => MANUAL_ZH,
+        Lang::Ja => MANUAL_JA,
+        Lang::Vi => MANUAL_VI,
+        Lang::Ko => MANUAL_KO,
     }
-    true
 }
 const ICON_PNG: &[u8] = include_bytes!("../packaging/icon.png");
 
@@ -38,6 +41,8 @@ pub enum Cmd {
     ReloadConfig,
     SaveConfig,
     ResetConfig,
+    OpenLink(String),
+    CopyLink(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +57,8 @@ pub enum Apply {
     Other,
     /// Takes effect after a restart.
     Restart,
+    /// UI language changed (menus are rebuilt).
+    Language,
 }
 
 pub enum UiResult {
@@ -99,6 +106,7 @@ pub struct Menu {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
+    Language,
     Theme,
     Font,
     FontSize,
@@ -108,6 +116,7 @@ enum Field {
     Scrollback,
     BoldBright,
     CopySelect,
+    Ligatures,
     OptionAlt,
     Renderer,
     Decorations,
@@ -115,7 +124,7 @@ enum Field {
 
 fn fields() -> Vec<Field> {
     use Field::*;
-    let mut v = vec![Theme, Font, FontSize, LineHeight, Padding, Cursor, Scrollback, BoldBright, CopySelect];
+    let mut v = vec![Language, Theme, Font, FontSize, LineHeight, Padding, Cursor, Scrollback, BoldBright, CopySelect, Ligatures];
     if cfg!(target_os = "macos") {
         v.push(OptionAlt);
     }
@@ -157,7 +166,7 @@ pub struct Manual {
     top: usize,
     lines: Vec<MLine>,
     cols: usize,
-    korean: bool,
+    lang: Lang,
 }
 
 pub enum Overlay {
@@ -216,7 +225,7 @@ impl Ui {
             let cols = Self::manual_cols(&self.geo);
             if cols != m.cols {
                 let keep = m.top as f32 / m.lines.len().max(1) as f32;
-                *m = Manual::new(cols, m.korean);
+                *m = Manual::new(cols, m.lang);
                 m.top = (keep * m.lines.len() as f32) as usize;
             }
         }
@@ -245,7 +254,7 @@ impl Ui {
     }
 
     pub fn open_manual(&mut self) {
-        self.overlay = Overlay::Manual(Manual::new(Self::manual_cols(&self.geo), prefer_korean()));
+        self.overlay = Overlay::Manual(Manual::new(Self::manual_cols(&self.geo), i18n::current()));
     }
 
     fn manual_cols(g: &Geo) -> usize {
@@ -303,14 +312,14 @@ impl Ui {
         }
         let by = d.rect.y + d.rect.h - foot + g.ch / 2;
         let bh = g.ch * 2;
-        let labels: [(&str, Cmd); 4] = [("설정 파일 편집", Cmd::EditConfig), ("기본값으로", Cmd::ResetConfig), ("닫기", Cmd::Act(Action::None)), ("저장", Cmd::SaveConfig)];
+        let labels: [(&str, Cmd); 4] = [(t("Edit Config File"), Cmd::EditConfig), (t("Defaults"), Cmd::ResetConfig), (t("Close"), Cmd::Act(Action::None)), (t("Save"), Cmd::SaveConfig)];
         let mut buttons = Vec::new();
         let mut x = d.rect.x + g.cw * 2;
         for (i, (l, c)) in labels.into_iter().enumerate() {
             let bw = text_w(l, g.cw) + g.cw * 3;
             if i == 2 {
                 // right-aligned group: [닫기] [저장]
-                let save_w = text_w("저장", g.cw) + g.cw * 3;
+                let save_w = text_w(t("Save"), g.cw) + g.cw * 3;
                 x = d.rect.x + d.rect.w - g.cw * 2 - save_w - g.cw - bw;
             }
             buttons.push((Rect { x, y: by, w: bw, h: bh }, c, l));
@@ -339,9 +348,9 @@ impl Ui {
         let d = Self::dialog_rect(&g, 64, want);
         let bh = g.ch * 2;
         let by = d.rect.y + d.rect.h - bh - g.ch;
-        let mw = text_w("매뉴얼 보기", g.cw) + g.cw * 3;
+        let mw = text_w(t("View Manual"), g.cw) + g.cw * 3;
         let manual = Rect { x: d.rect.x + d.rect.w / 2 - mw - g.cw / 2, y: by, w: mw, h: bh };
-        let cw = text_w("닫기", g.cw) + g.cw * 3;
+        let cw = text_w(t("Close"), g.cw) + g.cw * 3;
         let close = Rect { x: d.rect.x + d.rect.w / 2 + g.cw / 2, y: by, w: cw, h: bh };
         (d, manual, close)
     }
@@ -517,7 +526,10 @@ impl Ui {
                     Key::Named(Named::PageUp) | Key::Char('b') => m.scroll(-page, rows),
                     Key::Named(Named::Home) | Key::Char('g') => m.top = 0,
                     Key::Named(Named::End) => m.scroll(isize::MAX / 2, rows),
-                    Key::Char('l') => *m = Manual::new(m.cols, !m.korean),
+                    Key::Char('l') => {
+                        let i = LANGS.iter().position(|x| x.0 == m.lang).unwrap_or(0);
+                        *m = Manual::new(m.cols, LANGS[(i + 1) % LANGS.len()].0);
+                    }
                     _ => {}
                 }
                 UiResult::Handled
@@ -605,7 +617,7 @@ impl Ui {
             Overlay::Prefs(p) => {
                 dim_backdrop(&mut l, &g, pal);
                 let (d, rows, buttons) = self.prefs_layout();
-                dialog_frame(&mut l, &d, &g, pal, panel, border, r, "환경설정");
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, t("Preferences"));
                 let f = fields();
                 for (i, (field, row)) in f.iter().zip(&rows).enumerate() {
                     let ty = row.y + (row.h - g.ch) / 2;
@@ -613,17 +625,17 @@ impl Ui {
                         l.quad(*row, rgba(mix(panel, pal.fg, 0.06)), 6.0 * g.sc);
                         l.quad(Rect { x: row.x, y: row.y + row.h / 4, w: (3.0 * g.sc) as i32, h: row.h / 2 }, rgba(pal.cursor), 1.5 * g.sc);
                     }
-                    push_label(&mut l, label(*field), row.x + g.cw, ty, g.cw, 40, rgba(pal.fg), false);
+                    push_label(&mut l, t(label(*field)), row.x + g.cw, ty, g.cw, 40, rgba(pal.fg), false);
                     let (b, dec, inc) = self.value_box(*row);
                     if is_toggle(*field) {
-                        let on = value(cfg, *field, &p.families) == "켜짐";
+                        let on = toggle_on(cfg, *field);
                         let sw = Rect { x: b.x + b.w - g.cw * 5, y: b.y + (b.h - g.ch) / 2 + 1, w: g.cw * 4, h: g.ch - 2 };
                         l.quad(sw, rgba(if on { pal.cursor } else { border }), sw.h as f32 / 2.0);
                         let k = sw.h - (4.0 * g.sc) as i32;
                         let kx = if on { sw.x + sw.w - k - (2.0 * g.sc) as i32 } else { sw.x + (2.0 * g.sc) as i32 };
                         l.top_quad(Rect { x: kx, y: sw.y + (sw.h - k) / 2, w: k, h: k }, rgba(if on { pal.bg } else { pal.fg }), k as f32 / 2.0);
-                        let t = if on { "켜짐" } else { "꺼짐" };
-                        push_label(&mut l, t, sw.x - g.cw - text_w(t, g.cw), ty, g.cw, 8, rgba(dim), false);
+                        let s = if on { t("On") } else { t("Off") };
+                        push_label(&mut l, s, sw.x - g.cw - text_w(s, g.cw), ty, g.cw, 12, rgba(dim), false);
                         continue;
                     }
                     let hov = |r: Rect| p.hover.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
@@ -639,14 +651,18 @@ impl Ui {
                     }
                     let mut v = value(cfg, *field, &p.families);
                     if *field == Field::Font && cfg.font_family.is_empty() {
-                        v = format!("{} (자동)", p.current);
+                        v = tf("{} (auto)", &[&p.current]);
                     }
                     let max = ((b.w - g.cw * 7) / g.cw).max(1) as usize;
                     let vw = text_w(&v, g.cw).min(max as i32 * g.cw);
                     push_label(&mut l, &v, b.x + (b.w - vw) / 2, ty, g.cw, max, rgba(pal.fg), false);
                     if matches!(field, Field::Renderer | Field::Decorations) {
-                        let note = "다시 시작 후";
-                        push_label(&mut l, note, b.x - g.cw - text_w(note, g.cw), ty, g.cw, 20, rgba(dim), false);
+                        let note = t("after restart");
+                        let nx = b.x - g.cw - text_w(note, g.cw);
+                        // only when it fits between the label and the value box
+                        if nx > row.x + g.cw * 2 + text_w(t(label(*field)), g.cw) {
+                            push_label(&mut l, note, nx, ty, g.cw, 24, rgba(dim), false);
+                        }
                     }
                 }
                 for (b, c, t) in &buttons {
@@ -663,9 +679,9 @@ impl Ui {
                 let status = if !p.status.is_empty() {
                     p.status.clone()
                 } else if p.dirty {
-                    "바뀐 설정은 바로 적용됩니다 · 저장하면 다음 실행에도 유지됩니다".into()
+                    t("Changes apply at once · Save keeps them").into()
                 } else {
-                    "↑↓ 항목 이동 · ←→ 값 바꾸기 · S 저장 · Esc 닫기".into()
+                    t("↑↓ move · ←→ change · S save · Esc close").into()
                 };
                 let sy = d.rect.y + d.rect.h - g.ch * 3 - g.ch / 2;
                 push_label(&mut l, &status, d.rect.x + g.cw * 2, sy, g.cw, ((d.rect.w - g.cw * 4) / g.cw) as usize, rgba(dim), false);
@@ -673,7 +689,7 @@ impl Ui {
             Overlay::About(a) => {
                 dim_backdrop(&mut l, &g, pal);
                 let (d, manual, close) = self.about_layout();
-                dialog_frame(&mut l, &d, &g, pal, panel, border, r, "Lumora 정보");
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, t("About Lumora"));
                 let icon = g.ch * 5;
                 let mut y = d.rect.y + d.head + g.ch / 2;
                 if let Some(img) = &self.icon {
@@ -685,9 +701,9 @@ impl Ui {
                 };
                 center(&mut l, "Lumora", y, pal.fg, true);
                 y += g.ch + 4;
-                center(&mut l, &format!("버전 {}", env!("CARGO_PKG_VERSION")), y, dim, false);
+                center(&mut l, &tf("Version {}", &[&env!("CARGO_PKG_VERSION")]), y, dim, false);
                 y += g.ch + 4;
-                center(&mut l, "macOS · Linux 용 GPU 가속 터미널", y, pal.fg, false);
+                center(&mut l, t("GPU-accelerated terminal for macOS and Linux"), y, pal.fg, false);
                 y += g.ch * 3 / 2;
                 let kw = a.info.iter().map(|(k, _)| text_w(k, g.cw)).max().unwrap_or(0);
                 let kx = d.rect.x + g.cw * 3;
@@ -697,7 +713,7 @@ impl Ui {
                     push_label(&mut l, v, kx + kw + g.cw * 2, y, g.cw, max, rgba(pal.fg), false);
                     y += g.ch + 6;
                 }
-                for (b, t, primary) in [(manual, "매뉴얼 보기", false), (close, "닫기", true)] {
+                for (b, t, primary) in [(manual, t("View Manual"), false), (close, t("Close"), true)] {
                     l.quad(b, rgba(if primary { pal.cursor } else { mix(panel, pal.fg, 0.07) }), 7.0 * g.sc);
                     if !primary {
                         outline(&mut l, b, rgba(border), 7.0 * g.sc);
@@ -708,9 +724,10 @@ impl Ui {
             Overlay::Manual(m) => {
                 dim_backdrop(&mut l, &g, pal);
                 let (d, body) = self.manual_layout();
-                dialog_frame(&mut l, &d, &g, pal, panel, border, r, if m.korean { "Lumora 매뉴얼" } else { "Lumora Manual" });
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, i18n::tr(m.lang, "Lumora Manual"));
                 let rows = (body.h / g.ch).max(1) as usize;
-                let hint = format!("{}/{} · ↑↓ PgUp PgDn 휠 · L {} · Esc 닫기", (m.top + rows).min(m.lines.len()), m.lines.len(), if m.korean { "English" } else { "한국어" });
+                let next = LANGS[(LANGS.iter().position(|x| x.0 == m.lang).unwrap_or(0) + 1) % LANGS.len()].2;
+                let hint = format!("{} · L {}", tf("{}/{} · ↑↓ PgUp PgDn wheel · Esc close", &[&(m.top + rows).min(m.lines.len()), &m.lines.len()]), next);
                 push_label(&mut l, &hint, d.close.x - g.cw - text_w(&hint, g.cw), d.rect.y + (d.head - g.ch) / 2, g.cw, 80, rgba(dim), false);
                 let code_bg = rgba(mix(panel, pal.bg, 0.6));
                 for (k, line) in m.lines.iter().skip(m.top).take(rows).enumerate() {
@@ -772,6 +789,38 @@ fn dim_backdrop(l: &mut Layer, g: &Geo, pal: &Palette) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The find bar: a small box in the top right corner of `area`.
+pub fn draw_find(pal: &Palette, area: Rect, cw: i32, ch: i32, sc: f32, query: &str, pos: Option<usize>, total: usize) -> Layer {
+    let mut l = Layer::default();
+    let status = if query.is_empty() {
+        t("Enter next · Shift+Enter previous · Esc close").to_string()
+    } else if total == 0 {
+        t("No matches").to_string()
+    } else {
+        tf("{} of {}", &[&pos.map(|p| p + 1).unwrap_or(0), &total])
+    };
+    let label = t("Find");
+    let w = (cw * 34).max(text_w(&status, cw) + text_w(label, cw) + cw * 6).min(area.w - cw * 2);
+    let h = ch * 2 + (14.0 * sc) as i32;
+    let r = Rect { x: area.x + area.w - w - cw, y: area.y + (6.0 * sc) as i32, w, h };
+    let panel = mix(pal.bg, pal.fg, 0.08);
+    let border = mix(pal.bg, pal.fg, 0.22);
+    shadowed_panel(&mut l, r, panel, border, 8.0 * sc, sc);
+    let ty = r.y + (5.0 * sc) as i32;
+    push_label(&mut l, label, r.x + cw, ty, cw, 10, rgba(pal.cursor), true);
+    let qx = r.x + cw * 2 + text_w(label, cw);
+    let field = Rect { x: qx - cw / 2, y: ty - (2.0 * sc) as i32, w: r.x + r.w - qx - cw / 2, h: ch + (4.0 * sc) as i32 };
+    l.quad(field, rgba(mix(pal.bg, pal.fg, 0.03)), 5.0 * sc);
+    let max = ((field.w - cw) / cw).max(1) as usize;
+    push_label(&mut l, query, qx, ty, cw, max, rgba(pal.fg), false);
+    // caret
+    let qw = text_w(query, cw).min(max as i32 * cw);
+    l.top_quad(Rect { x: qx + qw + 1, y: ty, w: (2.0 * sc).max(1.0) as i32, h: ch }, rgba(pal.cursor), 0.0);
+    let dim = mix(panel, pal.fg, 0.55);
+    push_label(&mut l, &status, r.x + cw, ty + ch + (5.0 * sc) as i32, cw, ((r.w - cw * 2) / cw).max(1) as usize, rgba(if total == 0 && !query.is_empty() { pal.ansi[9] } else { dim }), false);
+    l
+}
+
 fn dialog_frame(l: &mut Layer, d: &Dialog, g: &Geo, pal: &Palette, panel: [u8; 3], border: [u8; 3], r: f32, title: &str) {
     shadowed_panel(l, d.rect, panel, border, r, g.sc);
     l.quad(Rect { x: d.rect.x + 1, y: d.rect.y + d.head, w: d.rect.w - 2, h: 1 }, rgba(border), 0.0);
@@ -783,30 +832,46 @@ fn dialog_frame(l: &mut Layer, d: &Dialog, g: &Geo, pal: &Palette, panel: [u8; 3
 
 fn label(f: Field) -> &'static str {
     match f {
-        Field::Theme => "색 테마",
-        Field::Font => "글꼴",
-        Field::FontSize => "글자 크기",
-        Field::LineHeight => "줄 간격",
-        Field::Padding => "안쪽 여백",
-        Field::Cursor => "커서 모양",
-        Field::Scrollback => "스크롤백 줄 수",
-        Field::BoldBright => "굵은 글자를 밝은 색으로",
-        Field::CopySelect => "선택하면 바로 복사",
-        Field::OptionAlt => "Option 키를 Alt 로",
-        Field::Renderer => "그리기 방식",
-        Field::Decorations => "창 테두리",
+        Field::Language => "Language",
+        Field::Theme => "Color theme",
+        Field::Font => "Font",
+        Field::FontSize => "Font size",
+        Field::LineHeight => "Line height",
+        Field::Padding => "Padding",
+        Field::Cursor => "Cursor shape",
+        Field::Scrollback => "Scrollback lines",
+        Field::BoldBright => "Bold text in bright colors",
+        Field::CopySelect => "Copy on select",
+        Field::Ligatures => "Ligatures",
+        Field::OptionAlt => "Option key as Alt",
+        Field::Renderer => "Renderer",
+        Field::Decorations => "Window decorations",
     }
 }
 
 fn is_toggle(f: Field) -> bool {
-    matches!(f, Field::BoldBright | Field::CopySelect)
+    matches!(f, Field::BoldBright | Field::CopySelect | Field::Ligatures)
+}
+
+fn toggle_on(cfg: &Config, f: Field) -> bool {
+    match f {
+        Field::BoldBright => cfg.bold_is_bright,
+        Field::CopySelect => cfg.copy_on_select,
+        Field::Ligatures => cfg.ligatures,
+        _ => false,
+    }
 }
 
 const SCROLLBACK: [usize; 6] = [1_000, 5_000, 10_000, 20_000, 50_000, 100_000];
-const CURSORS: [(&str, &str); 3] = [("block", "블록"), ("bar", "막대"), ("underline", "밑줄")];
-const OPT_ALT: [(&str, &str); 4] = [("left", "왼쪽 Option"), ("right", "오른쪽 Option"), ("both", "양쪽"), ("none", "쓰지 않음")];
-const RENDERERS: [(&str, &str); 3] = [("auto", "자동 (GPU → CPU)"), ("gpu", "GPU"), ("cpu", "CPU")];
-const DECOR: [(&str, &str); 3] = [("auto", "자동"), ("system", "시스템 제목 표시줄"), ("lumora", "Lumora 탭 막대")];
+const CURSORS: [(&str, &str); 3] = [("block", "Block"), ("bar", "Bar"), ("underline", "Underline")];
+const OPT_ALT: [(&str, &str); 4] = [("left", "Left Option"), ("right", "Right Option"), ("both", "Both"), ("none", "Not used")];
+const RENDERERS: [(&str, &str); 3] = [("auto", "Auto (GPU → CPU)"), ("gpu", "GPU"), ("cpu", "CPU")];
+const DECOR: [(&str, &str); 3] = [("auto", "Auto"), ("system", "System title bar"), ("lumora", "Lumora tab bar")];
+
+fn lang_index(cfg: &Config) -> usize {
+    let l = Lang::parse(&cfg.language);
+    LANGS.iter().position(|x| x.0 == l).unwrap_or(0)
+}
 
 fn pick<'a>(list: &'a [(&'a str, &'a str)], cur: &str) -> usize {
     list.iter().position(|(k, _)| *k == cur).unwrap_or(0)
@@ -815,24 +880,24 @@ fn pick<'a>(list: &'a [(&'a str, &'a str)], cur: &str) -> usize {
 fn value(cfg: &Config, f: Field, families: &[String]) -> String {
     let _ = families;
     match f {
+        Field::Language => LANGS[lang_index(cfg)].2.into(),
         Field::Theme => {
             if cfg.colors.is_some() {
-                "사용자 지정 [colors]".into()
+                t("Custom [colors]").into()
             } else {
-                crate::config::Theme::find(&cfg.theme).name.to_string()
+                t(crate::config::Theme::find(&cfg.theme).name).to_string()
             }
         }
-        Field::Font => cfg.font_family.first().cloned().unwrap_or_else(|| "자동".into()),
+        Field::Font => cfg.font_family.first().cloned().unwrap_or_else(|| t("Auto").into()),
         Field::FontSize => format!("{}", cfg.font_size),
         Field::LineHeight => format!("{:.2}", cfg.line_height),
         Field::Padding => format!("{}", cfg.padding),
-        Field::Cursor => CURSORS[pick(&CURSORS, &cfg.cursor_style)].1.into(),
-        Field::Scrollback => format!("{} 줄", cfg.scrollback_lines),
-        Field::BoldBright => if cfg.bold_is_bright { "켜짐" } else { "꺼짐" }.into(),
-        Field::CopySelect => if cfg.copy_on_select { "켜짐" } else { "꺼짐" }.into(),
-        Field::OptionAlt => OPT_ALT[pick(&OPT_ALT, &cfg.macos_option_as_alt)].1.into(),
-        Field::Renderer => RENDERERS[pick(&RENDERERS, &cfg.renderer)].1.into(),
-        Field::Decorations => DECOR[pick(&DECOR, &cfg.window_decorations)].1.into(),
+        Field::Cursor => t(CURSORS[pick(&CURSORS, &cfg.cursor_style)].1).into(),
+        Field::Scrollback => tf("{} lines", &[&cfg.scrollback_lines]),
+        Field::BoldBright | Field::CopySelect | Field::Ligatures => if toggle_on(cfg, f) { t("On") } else { t("Off") }.into(),
+        Field::OptionAlt => t(OPT_ALT[pick(&OPT_ALT, &cfg.macos_option_as_alt)].1).into(),
+        Field::Renderer => t(RENDERERS[pick(&RENDERERS, &cfg.renderer)].1).into(),
+        Field::Decorations => t(DECOR[pick(&DECOR, &cfg.window_decorations)].1).into(),
     }
 }
 
@@ -842,6 +907,12 @@ fn cycle(n: usize, cur: usize, d: i32) -> usize {
 
 fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
     match f {
+        Field::Language => {
+            let l = LANGS[cycle(LANGS.len(), lang_index(cfg), d)].0;
+            cfg.language = l.id().into();
+            i18n::set(l);
+            Apply::Language
+        }
         Field::Theme => {
             let cur = if cfg.colors.is_some() { THEMES.len() - 1 } else { THEMES.iter().position(|t| t.id == cfg.theme).unwrap_or(0) };
             cfg.colors = None;
@@ -896,6 +967,10 @@ fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
             cfg.copy_on_select = !cfg.copy_on_select;
             Apply::Other
         }
+        Field::Ligatures => {
+            cfg.ligatures = !cfg.ligatures;
+            Apply::Fonts
+        }
         Field::OptionAlt => {
             cfg.macos_option_as_alt = OPT_ALT[cycle(4, pick(&OPT_ALT, &cfg.macos_option_as_alt), d)].0.into();
             Apply::Restart
@@ -914,8 +989,8 @@ fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
 // ---- manual ------------------------------------------------------------------------
 
 impl Manual {
-    fn new(cols: usize, korean: bool) -> Manual {
-        Manual { top: 0, lines: layout_markdown(if korean { MANUAL_KO } else { MANUAL_EN }, cols), cols, korean }
+    fn new(cols: usize, lang: Lang) -> Manual {
+        Manual { top: 0, lines: layout_markdown(manual_text(lang), cols), cols, lang }
     }
 
     fn scroll(&mut self, d: isize, rows: usize) {
@@ -1072,7 +1147,7 @@ fn layout_markdown(src: &str, cols: usize) -> Vec<MLine> {
             continue;
         }
         flush_table(&mut table, &mut out);
-        if line.starts_with('<') || line.starts_with("[English]") || line.starts_with("[한국어]") {
+        if line.starts_with('<') || line.starts_with("[English]") {
             continue; // html (logo) and language switch lines
         }
         if let Some(h) = line.strip_prefix("# ") {
@@ -1114,7 +1189,7 @@ mod tests {
 
     #[test]
     fn manual_wraps_to_width() {
-        for (doc, cols) in [(MANUAL_KO, 20), (MANUAL_KO, 40), (MANUAL_KO, 90), (MANUAL_EN, 30), (MANUAL_EN, 90)] {
+        for (doc, cols) in [(MANUAL_KO, 20), (MANUAL_KO, 40), (MANUAL_KO, 90), (MANUAL_EN, 30), (MANUAL_EN, 90), (MANUAL_ZH, 24), (MANUAL_JA, 24), (MANUAL_VI, 24), (MANUAL_VI, 90)] {
             for l in layout_markdown(doc, cols) {
                 for (x, s, _) in &l.segs {
                     let end = x + units(s.trim_end());

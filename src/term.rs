@@ -37,10 +37,14 @@ pub struct Cell {
     pub fg: Color,
     pub bg: Color,
     pub flags: u16,
+    /// Combining marks after `c` (index into `Terminal::marks`, 0 = none).
+    pub comb: u16,
+    /// OSC 8 hyperlink (index into `Terminal::links`, 0 = none).
+    pub link: u16,
 }
 
 impl Cell {
-    pub const BLANK: Cell = Cell { c: ' ', fg: Color::Default, bg: Color::Default, flags: 0 };
+    pub const BLANK: Cell = Cell { c: ' ', fg: Color::Default, bg: Color::Default, flags: 0, comb: 0, link: 0 };
     fn blank(bg: Color) -> Cell {
         Cell { bg, ..Cell::BLANK }
     }
@@ -65,6 +69,49 @@ impl Row {
             }
         }
     }
+}
+
+/// Append-only string table shared by cells (combining marks, links).
+/// Index 0 means "none"; when full, new strings are dropped.
+#[derive(Default)]
+pub struct Interner {
+    list: Vec<String>,
+    map: std::collections::HashMap<String, u16>,
+}
+
+impl Interner {
+    const MAX: usize = 16_000;
+
+    pub fn add(&mut self, s: &str) -> u16 {
+        if s.is_empty() {
+            return 0;
+        }
+        if let Some(&i) = self.map.get(s) {
+            return i;
+        }
+        if self.list.len() >= Self::MAX {
+            return 0;
+        }
+        self.list.push(s.to_string());
+        let i = self.list.len() as u16;
+        self.map.insert(s.to_string(), i);
+        i
+    }
+
+    pub fn get(&self, i: u16) -> &str {
+        if i == 0 {
+            return "";
+        }
+        self.list.get(i as usize - 1).map(|s| s.as_str()).unwrap_or("")
+    }
+}
+
+/// A search hit: absolute line and column range [start, end).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Match {
+    pub abs: i64,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// An image anchored to an absolute line (survives scrolling).
@@ -202,6 +249,13 @@ pub struct Terminal {
     /// OSC 52 clipboard write request.
     pub clipboard_set: Option<String>,
     pub bell: bool,
+    /// Desktop notification request (OSC 9 / OSC 777): title, body.
+    pub notify: Option<(String, String)>,
+    /// Combining mark sequences and hyperlink targets used by cells.
+    pub marks: Interner,
+    pub links: Interner,
+    /// Hyperlink applied to newly printed cells (OSC 8).
+    link: u16,
     pub placements: Vec<Placement>,
     kitty: KittyState,
     /// Colors reported for OSC 10 / 11 queries.
@@ -255,6 +309,10 @@ impl Terminal {
             output: Vec::new(),
             clipboard_set: None,
             bell: false,
+            notify: None,
+            marks: Interner::default(),
+            links: Interner::default(),
+            link: 0,
             placements: Vec::new(),
             kitty: KittyState::default(),
             fg_rgb: [0xdd, 0xdd, 0xdd],
@@ -338,6 +396,7 @@ impl Terminal {
                     continue;
                 }
                 line.push(c.c);
+                line.push_str(self.marks.get(c.comb));
             }
             let wrapped = row.wrapped && abs != e.0;
             if !wrapped {
@@ -350,6 +409,105 @@ impl Terminal {
             }
         }
         out
+    }
+
+    /// Absolute line range currently stored (scrollback and screen).
+    pub fn abs_range(&self) -> (i64, i64) {
+        (self.dropped, self.dropped + self.scrollback.len() as i64 + self.rows as i64)
+    }
+
+    /// Case-insensitive search through scrollback and screen. Matches do
+    /// not cross line ends. At most `limit` hits, oldest first.
+    pub fn find(&self, query: &str, limit: usize) -> Vec<Match> {
+        let q: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+        let mut out = Vec::new();
+        if q.is_empty() {
+            return out;
+        }
+        let (a, b) = self.abs_range();
+        for abs in a..b {
+            let Some(row) = self.row_at_abs(abs) else { continue };
+            // characters with their columns (spacers skipped)
+            let mut chars: Vec<(char, usize)> = Vec::with_capacity(row.cells.len());
+            for (x, c) in row.cells.iter().enumerate() {
+                if c.flags & attr::SPACER == 0 {
+                    for l in c.c.to_lowercase() {
+                        chars.push((l, x));
+                    }
+                }
+            }
+            if chars.len() < q.len() {
+                continue;
+            }
+            let mut i = 0;
+            while i + q.len() <= chars.len() {
+                if chars[i..i + q.len()].iter().zip(&q).all(|(a, b)| a.0 == *b) {
+                    let last = chars[i + q.len() - 1].1;
+                    let w = if row.cells[last].flags & attr::WIDE != 0 { 2 } else { 1 };
+                    out.push(Match { abs, start: chars[i].1, end: last + w });
+                    if out.len() >= limit {
+                        return out;
+                    }
+                    i += q.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Scroll the view so that absolute line `abs` is visible (centered).
+    pub fn reveal(&mut self, abs: i64) {
+        let top_live = self.dropped + self.scrollback.len() as i64;
+        if abs >= top_live {
+            self.display_offset = 0;
+            return;
+        }
+        let want_top = (abs - self.rows as i64 / 2).max(self.dropped);
+        self.display_offset = (top_live - want_top).clamp(0, self.scrollback.len() as i64) as usize;
+    }
+
+    /// Link under a cell: an OSC 8 hyperlink, or a URL written in the text.
+    /// Returns the target and the column range it covers.
+    pub fn link_at(&self, abs: i64, col: usize) -> Option<(String, usize, usize)> {
+        let row = self.row_at_abs(abs)?;
+        let cell = row.cells.get(col)?;
+        if cell.link != 0 {
+            let (mut a, mut b) = (col, col);
+            while a > 0 && row.cells[a - 1].link == cell.link {
+                a -= 1;
+            }
+            while b + 1 < row.cells.len() && row.cells[b + 1].link == cell.link {
+                b += 1;
+            }
+            return Some((self.links.get(cell.link).to_string(), a, b + 1));
+        }
+        let text: Vec<char> = row.cells.iter().map(|c| c.c).collect();
+        let s: String = text.iter().collect();
+        for scheme in ["https://", "http://", "file://", "ftp://", "mailto:"] {
+            let mut from = 0;
+            while let Some(p) = s[from..].find(scheme) {
+                let start_byte = from + p;
+                let start = s[..start_byte].chars().count();
+                let mut end = start;
+                while end < text.len() && !text[end].is_whitespace() && !"\"'<>`{}|^".contains(text[end]) && row.cells[end].flags & attr::SPACER == 0 {
+                    end += 1;
+                }
+                // trailing punctuation is usually not part of the URL
+                while end > start && ".,;:!?)]".contains(text[end - 1]) {
+                    if text[end - 1] == ')' && text[start..end].contains(&'(') {
+                        break;
+                    }
+                    end -= 1;
+                }
+                if col >= start && col < end && end - start > scheme.len() {
+                    return Some((text[start..end].iter().collect(), start, end));
+                }
+                from = start_byte + scheme.len();
+            }
+        }
+        None
     }
 
     /// Word boundaries around an absolute position (for double-click).
@@ -434,11 +592,29 @@ impl Terminal {
         self.tek.is_some()
     }
 
+    /// Tektronix graphic input: a crosshair is waiting for a key.
+    pub fn tek_gin(&self) -> bool {
+        self.tek.as_ref().map(|t| t.gin).unwrap_or(false)
+    }
+
+    /// Answer GIN with `key` at canvas position (x, y).
+    pub fn gin_report(&mut self, key: u8, x: f32, y: f32) -> Vec<u8> {
+        match (self.tek.as_mut(), self.vector.as_ref()) {
+            (Some(t), Some(cv)) => t.gin_report(key, x, y, cv),
+            _ => Vec::new(),
+        }
+    }
+
     fn step(&mut self, b: u8) {
         if let Some(tek) = self.tek.as_mut() {
             let cv = self.vector.get_or_insert_with(|| Canvas::new(vector::Kind::Tek));
             if let TekResult::Exit = tek.byte(b, cv) {
                 self.tek = None;
+                return;
+            }
+            if tek.enq {
+                let r = tek.status_report(cv);
+                self.output.extend_from_slice(&r);
             }
             return;
         }
@@ -613,7 +789,7 @@ impl Terminal {
         let c = if self.charsets[self.gl] { dec_special(c) } else { c };
         let w = match c.width() {
             Some(w) if w > 0 => w.min(2),
-            _ => return, // combining / zero width: not supported, drop
+            _ => return self.combine(c),
         };
         if self.display_offset > 0 && !self.alt {
             // keep scrolled-back view stable; new output does not jump
@@ -644,15 +820,58 @@ impl Terminal {
         }
         let pen = self.pen;
         let row = &mut self.lines[self.cy];
-        row.cells[self.cx] = Cell { c, fg: pen.fg, bg: pen.bg, flags: pen.flags | if w == 2 { attr::WIDE } else { 0 } };
+        let link = self.link;
+        row.cells[self.cx] = Cell { c, fg: pen.fg, bg: pen.bg, flags: pen.flags | if w == 2 { attr::WIDE } else { 0 }, comb: 0, link };
         if w == 2 {
-            row.cells[self.cx + 1] = Cell { c: ' ', fg: pen.fg, bg: pen.bg, flags: pen.flags | attr::SPACER };
+            row.cells[self.cx + 1] = Cell { c: ' ', fg: pen.fg, bg: pen.bg, flags: pen.flags | attr::SPACER, comb: 0, link };
         }
         self.last_char = c;
         self.cx += w;
         if self.cx >= self.cols {
             self.cx = self.cols - 1;
             self.pending_wrap = true;
+        }
+    }
+
+    /// A zero-width character joins the previously printed cell: it is
+    /// composed into one character when Unicode allows (Vietnamese tones,
+    /// Hangul conjoining jamo, é = e + ´), otherwise kept as a mark.
+    fn combine(&mut self, c: char) {
+        use unicode_normalization::UnicodeNormalization;
+        // the cell just written: left of the cursor, or under it when the
+        // next print would wrap
+        let mut x = if self.pending_wrap { self.cx } else if self.cx > 0 { self.cx - 1 } else { return };
+        let y = self.cy;
+        if self.lines[y].cells[x].flags & attr::SPACER != 0 && x > 0 {
+            x -= 1;
+        }
+        let cell = self.lines[y].cells[x];
+        if cell.c == ' ' && cell.comb == 0 {
+            return;
+        }
+        let mut seq = String::new();
+        seq.push(cell.c);
+        seq.push_str(self.marks.get(cell.comb));
+        if seq.chars().count() >= 16 {
+            return;
+        }
+        seq.push(c);
+        let nfc: String = seq.nfc().collect();
+        let mut it = nfc.chars();
+        let base = it.next().unwrap_or(cell.c);
+        let rest: String = it.collect();
+        let comb = self.marks.add(&rest);
+        let cells = &mut self.lines[y].cells;
+        cells[x].c = base;
+        cells[x].comb = comb;
+        // a jamo leading consonant is already wide; precomposed Latin stays narrow
+        let w = base.width().unwrap_or(1);
+        if w == 2 && cells[x].flags & attr::WIDE == 0 && x + 1 < cells.len() {
+            cells[x].flags |= attr::WIDE;
+            cells[x + 1] = Cell { c: ' ', flags: (cells[x].flags & !attr::WIDE) | attr::SPACER, comb: 0, ..cells[x] };
+            if !self.pending_wrap {
+                self.cx = (x + 2).min(self.cols - 1);
+            }
         }
     }
 
@@ -844,6 +1063,7 @@ impl Terminal {
     }
 
     fn reset(&mut self) {
+        self.link = 0;
         let (cols, rows, max, cw, ch) = (self.cols, self.rows, self.max_scrollback, self.cell_w, self.cell_h);
         let (fg, bg) = (self.fg_rgb, self.bg_rgb);
         let sb = std::mem::take(&mut self.scrollback);
@@ -1279,6 +1499,27 @@ impl Terminal {
                 }
             }
             b"1337" => self.iterm_image(rest),
+            b"8" => {
+                // OSC 8 ; params ; URI  (empty URI ends the link)
+                let uri = rest.iter().position(|&b| b == b';').map(|p| &rest[p + 1..]).unwrap_or(b"");
+                let uri = String::from_utf8_lossy(&uri[..uri.len().min(2048)]).into_owned();
+                self.link = if uri.is_empty() { 0 } else { self.links.add(&uri) };
+            }
+            b"9" if !rest.is_empty() && !rest.starts_with(b"4;") => {
+                // OSC 9 ; message (iTerm2 / ConEmu style; 9;4 is progress)
+                let body: String = String::from_utf8_lossy(rest).chars().take(512).collect();
+                self.notify = Some(("Lumora".into(), body));
+            }
+            b"777" => {
+                // OSC 777 ; notify ; title ; body
+                let s = String::from_utf8_lossy(rest).into_owned();
+                let mut parts = s.splitn(3, ';');
+                if parts.next() == Some("notify") {
+                    let title: String = parts.next().unwrap_or("").chars().take(128).collect();
+                    let body: String = parts.next().unwrap_or("").chars().take(512).collect();
+                    self.notify = Some((if title.is_empty() { "Lumora".into() } else { title }, body));
+                }
+            }
             _ => {}
         }
     }
@@ -1404,11 +1645,7 @@ impl Terminal {
         let action = cmd.ch(b'a', b't');
         let id = cmd.num(b'i');
         match action {
-            b't' | b'T' | b'q' => {
-                if cmd.get(b'o').is_some() {
-                    self.kitty_reply(&cmd, "ENOTSUP:compression not supported");
-                    return;
-                }
+            b't' | b'T' | b'q' | b'f' => {
                 let Ok(mut bytes) = base64::engine::general_purpose::STANDARD.decode(payload_b64) else {
                     self.kitty_reply(&cmd, "EINVAL:bad base64");
                     return;
@@ -1432,6 +1669,20 @@ impl Terminal {
                     self.kitty_reply(&cmd, "ENOTSUP:medium not supported");
                     return;
                 }
+                match cmd.get(b'o') {
+                    None => {}
+                    Some("z") => match graphics::inflate(&bytes) {
+                        Some(b) => bytes = b,
+                        None => {
+                            self.kitty_reply(&cmd, "EINVAL:bad zlib data");
+                            return;
+                        }
+                    },
+                    Some(_) => {
+                        self.kitty_reply(&cmd, "ENOTSUP:unknown compression");
+                        return;
+                    }
+                }
                 let fmt = match cmd.num(b'f') {
                     0 => 32,
                     f => f,
@@ -1447,6 +1698,11 @@ impl Terminal {
                 };
                 if action == b'q' {
                     self.kitty_reply(&cmd, "OK");
+                    return;
+                }
+                if action == b'f' {
+                    let r = self.kitty_frame(&cmd, img);
+                    self.kitty_reply(&cmd, r);
                     return;
                 }
                 if id != 0 {
@@ -1475,18 +1731,146 @@ impl Terminal {
                         self.placements.retain(|p| p.kitty_id != Some(id));
                         if what == b'I' {
                             self.kitty.images.remove(&id);
+                            self.kitty.anims.remove(&id);
                         }
                     }
                     _ => {
                         self.placements.retain(|p| p.kitty_id.is_none());
                         if what == b'A' {
                             self.kitty.images.clear();
+                            self.kitty.anims.clear();
                         }
                     }
                 }
             }
+            b'a' => {
+                let r = self.kitty_animate(&cmd);
+                if r != "OK" {
+                    self.kitty_reply(&cmd, r);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// `a=f`: add a frame to image `i` (or edit frame `r`).
+    fn kitty_frame(&mut self, cmd: &KittyCmd, data: Arc<ImageData>) -> &'static str {
+        let id = cmd.num(b'i');
+        let Some(base) = self.kitty.images.get(&id).cloned() else { return "ENOENT:no such image" };
+        let anim = self.kitty.anims.entry(id).or_insert_with(|| graphics::Anim { frames: vec![(base.clone(), 40)], current: 0, state: 1, loops: 0, next: None });
+        if anim.frames.len() >= 1000 {
+            return "ENOSPC:too many frames";
+        }
+        let edit = cmd.num(b'r') as usize;
+        // background: another frame (c=n), or the frame being edited, or a blank canvas
+        let bgf = cmd.num(b'c') as usize;
+        let bg = if bgf >= 1 && bgf <= anim.frames.len() {
+            anim.frames[bgf - 1].0.clone()
+        } else if edit >= 1 && edit <= anim.frames.len() {
+            anim.frames[edit - 1].0.clone()
+        } else {
+            match graphics::new_image(base.w, base.h, vec![0; (base.w * base.h * 4) as usize]) {
+                Some(i) => i,
+                None => return "EINVAL:bad size",
+            }
+        };
+        let replace = cmd.num(b'X') == 1;
+        let Some(img) = graphics::compose(&bg, &data, cmd.num(b'x'), cmd.num(b'y'), replace) else { return "EINVAL:bad frame" };
+        let gap = match cmd.get(b'z') {
+            Some(_) => cmd.num(b'z').max(1),
+            None => 40,
+        };
+        if edit >= 1 && edit <= anim.frames.len() {
+            anim.frames[edit - 1] = (img, gap);
+        } else {
+            anim.frames.push((img, gap));
+        }
+        "OK"
+    }
+
+    /// `a=a`: animation control (state, loops, gaps, current frame).
+    fn kitty_animate(&mut self, cmd: &KittyCmd) -> &'static str {
+        let id = cmd.num(b'i');
+        if !self.kitty.images.contains_key(&id) {
+            return "ENOENT:no such image";
+        }
+        let base = self.kitty.images[&id].clone();
+        let anim = self.kitty.anims.entry(id).or_insert_with(|| graphics::Anim { frames: vec![(base, 40)], current: 0, state: 1, loops: 0, next: None });
+        let r = cmd.num(b'r') as usize;
+        if r >= 1 && r <= anim.frames.len() && cmd.get(b'z').is_some() {
+            anim.frames[r - 1].1 = cmd.num(b'z').max(1);
+        }
+        if cmd.get(b'v').is_some() {
+            anim.loops = cmd.num(b'v').saturating_sub(1);
+        }
+        let c = cmd.num(b'c') as usize;
+        let mut show = None;
+        if c >= 1 && c <= anim.frames.len() {
+            anim.current = c - 1;
+            show = Some(anim.frames[c - 1].0.clone());
+        }
+        match cmd.num(b's') {
+            1 => {
+                anim.state = 1;
+                anim.next = None;
+            }
+            s @ (2 | 3) => {
+                anim.state = s;
+                let gap = anim.frames[anim.current].1;
+                anim.next = Some(std::time::Instant::now() + std::time::Duration::from_millis(gap as u64));
+            }
+            _ => {}
+        }
+        if let Some(img) = show {
+            self.show_frame(id, img);
+        }
+        "OK"
+    }
+
+    fn show_frame(&mut self, id: u32, img: Arc<ImageData>) {
+        for p in self.placements.iter_mut().filter(|p| p.kitty_id == Some(id)) {
+            p.img = img.clone();
+        }
+    }
+
+    /// Advance running animations. Returns whether something changed and
+    /// when the next frame is due.
+    pub fn tick(&mut self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
+        let mut changed = Vec::new();
+        let mut next: Option<std::time::Instant> = None;
+        for (id, a) in self.kitty.anims.iter_mut() {
+            let Some(due) = a.next else { continue };
+            if a.state != 3 && a.state != 2 {
+                continue;
+            }
+            if due <= now {
+                let last = a.current + 1 >= a.frames.len();
+                if last && a.state == 2 {
+                    // waiting for more frames: stay on the last one
+                    a.next = Some(now + std::time::Duration::from_millis(50));
+                } else {
+                    if last {
+                        if a.loops == 1 {
+                            a.state = 1;
+                            a.next = None;
+                            continue;
+                        }
+                        a.loops = a.loops.saturating_sub(1);
+                    }
+                    a.current = if last { 0 } else { a.current + 1 };
+                    changed.push((*id, a.frames[a.current].0.clone()));
+                    a.next = Some(now + std::time::Duration::from_millis(a.frames[a.current].1 as u64));
+                }
+            }
+            if let Some(n) = a.next {
+                next = Some(next.map(|m| m.min(n)).unwrap_or(n));
+            }
+        }
+        let any = !changed.is_empty();
+        for (id, img) in changed {
+            self.show_frame(id, img);
+        }
+        (any, next)
     }
 
     fn kitty_place(&mut self, cmd: &KittyCmd, img: Arc<ImageData>) {
@@ -1723,6 +2107,30 @@ mod tests {
     }
 
     #[test]
+    fn kitty_zlib_and_animation() {
+        let b64 = |v: &[u8]| base64::engine::general_purpose::STANDARD.encode(v);
+        // 2x1 RGBA, zlib-compressed
+        let raw = [255u8, 0, 0, 255, 0, 255, 0, 255];
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        let mut t = Terminal::new(10, 5, 10);
+        t.feed(format!("\x1b_Ga=T,f=32,s=2,v=1,o=z,i=7;{}\x1b\\", b64(&z)).as_bytes());
+        assert_eq!(t.placements.len(), 1);
+        assert_eq!(t.placements[0].img.rgba, raw);
+        // a second frame: one blue pixel at x=1 over a copy of frame 1
+        t.feed(format!("\x1b_Ga=f,f=32,s=1,v=1,i=7,x=1,c=1,z=20;{}\x1b\\", b64(&[0, 0, 255, 255])).as_bytes());
+        assert!(t.output.ends_with(b"OK\x1b\\"));
+        // run the loop and step past the first gap
+        t.feed(b"\x1b_Ga=a,i=7,s=3,v=1\x1b\\");
+        let later = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let (changed, next) = t.tick(later);
+        assert!(changed && next.is_some());
+        assert_eq!(t.placements[0].img.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
+        // stop
+        t.feed(b"\x1b_Ga=a,i=7,s=1\x1b\\");
+        assert_eq!(t.tick(later + std::time::Duration::from_secs(1)), (false, None));
+    }
+
+    #[test]
     fn tek_mode_roundtrip() {
         let mut t = Terminal::new(10, 3, 0);
         t.feed(b"\x1b[?38h\x1d\x20\x60\x20\x40\x21\x60\x21\x40\x1b\x03after");
@@ -1738,6 +2146,48 @@ mod tests {
         let mut t = Terminal::new(10, 3, 0);
         t.feed(b"\x1bP0pP[10,10]V[100,10]\x1b\\");
         assert_eq!(t.vector.as_ref().unwrap().lines.len(), 1);
+    }
+
+    #[test]
+    fn combining_marks_compose() {
+        let mut t = Terminal::new(10, 2, 10);
+        // Vietnamese "ệ" as e + circumflex + dot below, then a plain x
+        t.feed("e\u{302}\u{323}x".as_bytes());
+        assert_eq!(t.lines[0].cells[0].c, 'ệ');
+        assert_eq!(t.lines[0].cells[1].c, 'x');
+        // Hangul conjoining jamo ᄒ ᅡ ᆫ -> 한
+        t.feed("\r\n\u{1112}\u{1161}\u{11ab}a".as_bytes());
+        assert_eq!(t.lines[1].cells[0].c, '한');
+        assert_eq!(t.lines[1].cells[2].c, 'a');
+        // a mark with no precomposed form is kept and copied
+        t.feed("\x1b[H\x1b[2Jq\u{30c}".as_bytes());
+        assert_eq!(t.lines[0].cells[0].c, 'q');
+        assert_eq!(t.text_range((t.abs_of_screen(0), 0), (t.abs_of_screen(0), 3)), "q\u{30c}");
+    }
+
+    #[test]
+    fn find_and_links() {
+        let mut t = Terminal::new(40, 3, 10);
+        t.feed(b"see https://example.com/a. or FOO foo\r\n");
+        t.feed(b"\x1b]8;;https://lumora.test/x\x1b\\link\x1b]8;;\x1b\\ plain");
+        let m = t.find("foo", 10);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].start, m[0].end), (30, 33));
+        let r0 = t.abs_of_screen(0);
+        assert_eq!(t.link_at(r0, 6).map(|l| l.0), Some("https://example.com/a".to_string()));
+        assert_eq!(t.link_at(r0, 1), None);
+        let r1 = t.abs_of_screen(1);
+        assert_eq!(t.link_at(r1, 2), Some(("https://lumora.test/x".to_string(), 0, 4)));
+        assert_eq!(t.link_at(r1, 6), None);
+    }
+
+    #[test]
+    fn notifications() {
+        let mut t = Terminal::new(10, 2, 10);
+        t.feed(b"\x1b]777;notify;Build;done\x07");
+        assert_eq!(t.notify.take(), Some(("Build".into(), "done".into())));
+        t.feed(b"\x1b]9;hello\x07");
+        assert_eq!(t.notify.take().map(|n| n.1), Some("hello".into()));
     }
 
     #[test]
