@@ -81,7 +81,7 @@ Khi kéo, vị trí thả được xem trước bằng một hình chữ nhật 
 | Mở menu | (thanh menu) | F10 |
 | Thoát | ⌘Q | đóng cửa sổ |
 
-Phím tắt dựa theo vị trí phím (bố cục US), nên dùng được với mọi bộ gõ, kể cả khi đang gõ tiếng Việt. Có thể đổi bằng `[[keys]]` trong tệp cấu hình (mục 8).
+Phím tắt dựa theo vị trí phím (bố cục US), nên dùng được với mọi bộ gõ, kể cả khi đang gõ tiếng Việt. Có thể đổi trong Tùy chỉnh → Phím tắt, hoặc bằng `[[keys]]` trong tệp cấu hình (mục 8). Menu luôn hiện phím đang dùng.
 
 ## 5. Menu
 
@@ -109,10 +109,15 @@ Mở bằng ⌘, (Linux Ctrl+Shift+,) hoặc "Tùy chỉnh…" trong menu. Thay 
 | Phím Option làm Alt (macOS) | trái · phải · cả hai · không dùng (sau khi khởi động lại) |
 | Kết xuất | tự động (GPU, nếu không được thì CPU) · GPU · CPU (sau khi khởi động lại) |
 | Viền cửa sổ | tự động · thanh tiêu đề hệ thống · thanh thẻ Lumora (sau khi khởi động lại) |
+| Phím tắt | Thay đổi… mở danh sách phím tắt (xem bên dưới) |
 
 Trên Orange Pi RV2, chế độ tự động dùng CPU để tránh lỗi trình điều khiển PowerVR của bo mạch.
 
 Phím: ↑↓ di chuyển, ←→ đổi giá trị, S lưu, Esc đóng. Các nút: sửa tệp cấu hình (mở `$EDITOR` trong thẻ mới), mặc định, đóng, lưu.
+
+### Phím tắt
+
+Chọn **Phím tắt → Thay đổi…** để xem mọi lệnh cùng phím của nó. Chọn một lệnh rồi nhấn Enter (hoặc bấm chuột), sau đó nhấn tổ hợp mới; Esc để hủy. Chữ cái, Enter, phím mũi tên và các phím tương tự cần kèm Ctrl, Alt hoặc ⌘ (Super trên Linux); phím chức năng dùng riêng được. Nếu phím đó đang thuộc lệnh khác, lệnh kia sẽ mất phím và dòng trạng thái sẽ báo. Del xóa phím tắt, R trả lệnh về mặc định, **Khôi phục tất cả** trả mọi phím về mặc định. Thay đổi có hiệu lực ngay và hiện trong menu ≡, menu khung và thanh menu macOS; nhấn **Lưu** để giữ lại. Thanh menu macOS chỉ hiện phím tắt có ⌘, các phím khác vẫn hoạt động.
 
 ## 7. Hình ảnh và đồ họa vector
 
@@ -151,6 +156,8 @@ fb_mouse = "/dev/input/mice"    # chuột framebuffer, "" = không dùng
 key = "super+shift+enter"
 action = "split_vertical"
 ```
+
+Phím tắt đổi trong Tùy chỉnh được lưu thành các mục `[[keys]]`; `action = "none"` tắt một phím mặc định.
 
 Bảng `[colors]` thay cho màu của chủ đề (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split và bảng màu palette 16 màu).
 

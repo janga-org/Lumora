@@ -71,13 +71,16 @@ pub struct Colors {
     pub palette: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBinding {
     /// e.g. "super+t", "ctrl+shift+d"
     pub key: String,
-    /// e.g. "new_tab", "split_horizontal", "none"
+    /// e.g. "new_tab", "split_horizontal", "none", "send_text"
     pub action: String,
+    /// What "send_text" types into the terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// A built-in theme: id, display name, then fg bg cursor cursor_text sel_bg sel_fg

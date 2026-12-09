@@ -20,7 +20,7 @@ Menus, preferences and the manual come in English, Chinese, Japanese, Vietnamese
 | Languages | English, 中文, 日本語, Tiếng Việt, 한국어 for menus, preferences and the manual; switch in Preferences |
 | Tabs and splits | Tabs, left/right and top/bottom splits, drag split lines to resize, move focus with arrows, new tabs and splits start in the current folder |
 | Merge and split by mouse | Drag tabs to reorder, drop a tab onto another tab's panes to **merge**, drag a pane (Ctrl+Shift+drag) next to another pane or into another tab, drop it on the tab bar to **detach** it into a new tab |
-| Menus and preferences | ≡ menu, right-click menus, macOS menu bar. Preferences (6 themes, font, size, cursor, scrollback …) apply at once and save to the configuration file |
+| Menus and preferences | ≡ menu, right-click menus, macOS menu bar. Preferences (6 themes, font, size, cursor, scrollback, keyboard shortcuts …) apply at once and save to the configuration file |
 | About and manual | In-app "About Lumora" window and manual viewer (five languages, `L` switches) |
 | Images | Kitty graphics protocol (including `o=z` compression and animation), iTerm2 inline images (OSC 1337), Sixel |
 | Vector graphics | Tektronix 4010/4014 (enter with `CSI ?38h`, leave with `ESC ETX`), ReGIS (`DCS p … ST`, P·V·C·T·S(E)·W(I) commands, fill, curves, arcs and macros), Tektronix GIN crosshair input |
@@ -76,7 +76,7 @@ All shortcuts, mouse actions and the framebuffer leader keys (Ctrl+B, then `c` `
 
 ## Configuration
 
-Change settings in Preferences (⌘,) and press **Save**, or edit `~/.config/lumora/lumora.toml`. `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default.
+Change settings in Preferences (⌘,) and press **Save** (keyboard shortcuts too: Preferences → Keyboard shortcuts; menus show the keys in use), or edit `~/.config/lumora/lumora.toml`. `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default.
 
 ```toml
 theme = "midnight"

@@ -81,7 +81,7 @@ Lumora 是一款适用于 macOS 和 Linux（x86_64、arm64、riscv64）的 GPU �
 | 打开菜单 | （菜单栏） | F10 |
 | 退出 | ⌘Q | 关闭窗口 |
 
-快捷键按键位（美式键盘布局）识别，因此在任何输入法下都能使用。可在配置文件的 `[[keys]]` 中修改（第 8 章）。
+快捷键按键位（美式键盘布局）识别，因此在任何输入法下都能使用。可在偏好设置 → 键盘快捷键中修改，也可在配置文件的 `[[keys]]` 中修改（第 8 章）。菜单始终显示当前使用的按键。
 
 ## 5. 菜单
 
@@ -109,10 +109,15 @@ Lumora 是一款适用于 macOS 和 Linux（x86_64、arm64、riscv64）的 GPU �
 | Option 键用作 Alt（macOS） | 左 · 右 · 两侧 · 不使用（重启后生效） |
 | 渲染 | 自动（GPU，不可用时 CPU）· GPU · CPU（重启后生效） |
 | 窗口边框 | 自动 · 系统标题栏 · Lumora 标签栏（重启后生效） |
+| 键盘快捷键 | 点击“修改…”打开快捷键列表（见下文） |
 
 在 Orange Pi RV2 上，自动模式会使用 CPU 渲染，以避开该板 PowerVR 驱动的崩溃问题。
 
 按键：↑↓ 移动，←→ 更改，S 保存，Esc 关闭。底部按钮：编辑配置文件（在新标签页中用 `$EDITOR` 打开）、恢复默认、关闭、保存。
+
+### 键盘快捷键
+
+选择 **键盘快捷键 → 修改…** 会列出所有命令及其按键。选中命令后按 Enter（或直接点击），再按下新的组合键即可；Esc 取消。字母、Enter、方向键等需要配合 Ctrl、Alt 或 ⌘（Linux 为 Super）；功能键可单独使用。如果该键原属于其他命令，那个命令会失去它，状态栏会提示。Del 删除快捷键，R 恢复该命令的默认值，**全部恢复默认** 恢复所有默认值。更改立即生效，并显示在 ≡ 菜单、窗格菜单和 macOS 菜单栏中；点击 **保存** 才会保留。macOS 菜单栏只显示含 ⌘ 的快捷键，其他快捷键仍然有效。
 
 ## 7. 图片与矢量图形
 
@@ -151,6 +156,8 @@ fb_mouse = "/dev/input/mice"    # 帧缓冲鼠标，"" = 不使用
 key = "super+shift+enter"
 action = "split_vertical"
 ```
+
+在偏好设置中修改的快捷键会保存为 `[[keys]]` 条目；`action = "none"` 用于关闭某个默认按键。
 
 `[colors]` 表会替换主题颜色（foreground、background、cursor、cursor_text、selection_background、selection_foreground、tab_bar、tab_active、tab_inactive_text、split，以及 16 色 palette）。
 

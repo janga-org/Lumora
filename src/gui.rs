@@ -326,6 +326,14 @@ impl App {
         })
         // Non-Latin input sources (e.g. Korean): fall back to the physical key.
         .or_else(|| physical_char(&ev.physical_key).map(Key::Char));
+        // typing the text of a function key: keep case and symbols
+        if st.core.ui.wants_text() && !mods.ctrl && !mods.sup && !matches!(key, Some(Key::Named(_))) {
+            if let Some(t) = ev.text.as_ref().filter(|t| !t.chars().any(|c| c.is_control())) {
+                st.core.ui_text(t);
+                st.flush(el);
+                return;
+            }
+        }
         if st.core.key(key.as_ref()) {
             st.flush(el);
             return;
@@ -498,7 +506,9 @@ impl ApplicationHandler<UserEvent> for App {
                     Ime::Preedit(text, _) => st.core.preedit = text,
                     Ime::Commit(text) => {
                         st.core.preedit.clear();
-                        if st.core.ui.is_open() {
+                        if st.core.ui.wants_text() {
+                            st.core.ui_text(&text);
+                        } else if st.core.ui.is_open() {
                             // typing into an overlay: treat letters as keys
                             for c in text.chars() {
                                 st.core.key(Some(&Key::Char(c)));
@@ -598,8 +608,9 @@ mod mac_menu {
 
     fn item(core: &Core, label: &str, a: Action, name: &str) -> MenuItem {
         let acc = binding_for(&core.bindings, a).and_then(|b| {
-            // only Command shortcuts go to the menu; others stay with the terminal
-            if !b.mods.sup {
+            // only Command shortcuts go to the menu; others stay with the terminal.
+            // None at all while the shortcut editor waits for a key, so ⌘ keys reach it.
+            if !b.mods.sup || core.ui.capturing_keys() {
                 return None;
             }
             let mut m = Modifiers::META;

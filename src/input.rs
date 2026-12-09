@@ -84,6 +84,8 @@ pub enum Action {
     MergeTab,
     SelectAll,
     Find,
+    /// Type the binding's text into the terminal.
+    SendText,
     None,
 }
 
@@ -123,6 +125,7 @@ impl Action {
             "select_all" => SelectAll,
             "find" => Find,
             "none" => None,
+            "send_text" => SendText,
             t if t.starts_with("tab_") => Tab(t[4..].parse().ok().filter(|n| (1..=9).contains(n))?),
             _ => return Option::None,
         })
@@ -134,6 +137,8 @@ pub struct Binding {
     pub mods: Mods,
     pub key: Key,
     pub action: Action,
+    /// For `SendText`.
+    pub text: Option<String>,
 }
 
 fn parse_key_name(s: &str) -> Option<Key> {
@@ -184,7 +189,7 @@ pub fn parse_binding(spec: &str, action: &str) -> Option<Binding> {
         }
     }
     let key = parse_key_name(&key_part.to_ascii_lowercase())?;
-    Some(Binding { mods, key, action })
+    Some(Binding { mods, key, action, text: Option::None })
 }
 
 pub fn default_bindings() -> Vec<Binding> {
@@ -275,19 +280,255 @@ pub fn default_bindings() -> Vec<Binding> {
 
 /// Defaults with user bindings taking precedence.
 pub fn bindings(user: &[KeyBinding]) -> Vec<Binding> {
-    let mut v = Vec::new();
-    for kb in user {
-        match parse_binding(&kb.key, &kb.action) {
-            Some(b) => v.push(b),
-            None => eprintln!("lumora: ignoring bad key binding {:?} -> {:?}", kb.key, kb.action),
-        }
+    for kb in user.iter().filter(|kb| parse_binding(&kb.key, &kb.action).is_none()) {
+        eprintln!("lumora: ignoring bad key binding {:?} -> {:?}", kb.key, kb.action);
     }
+    bindings_quiet(user)
+}
+
+/// `bindings` without complaining about bad entries (for redraws).
+pub fn bindings_quiet(user: &[KeyBinding]) -> Vec<Binding> {
+    let mut v: Vec<Binding> = user
+        .iter()
+        .filter_map(|kb| parse_binding(&kb.key, &kb.action).map(|b| Binding { text: kb.text.clone(), ..b }))
+        .collect();
     v.extend(default_bindings());
     v
 }
 
+impl Action {
+    /// Configuration name, the inverse of `parse`.
+    pub fn name(self) -> String {
+        use Action::*;
+        match self {
+            NewTab => "new_tab",
+            ClosePane => "close_pane",
+            CloseTab => "close_tab",
+            NextTab => "next_tab",
+            PrevTab => "prev_tab",
+            Tab(n) => return format!("tab_{}", n),
+            SplitHorizontal => "split_horizontal",
+            SplitVertical => "split_vertical",
+            NextPane => "next_pane",
+            PrevPane => "prev_pane",
+            FocusLeft => "focus_left",
+            FocusRight => "focus_right",
+            FocusUp => "focus_up",
+            FocusDown => "focus_down",
+            Copy => "copy",
+            Paste => "paste",
+            FontBigger => "font_bigger",
+            FontSmaller => "font_smaller",
+            FontReset => "font_reset",
+            ScrollPageUp => "scroll_page_up",
+            ScrollPageDown => "scroll_page_down",
+            ClearScrollback => "clear_scrollback",
+            ToggleFullscreen => "toggle_fullscreen",
+            Quit => "quit",
+            Preferences => "preferences",
+            Manual => "manual",
+            About => "about",
+            Menu => "menu",
+            DetachPane => "detach_pane",
+            MergeTab => "merge_tab",
+            SelectAll => "select_all",
+            Find => "find",
+            SendText => "send_text",
+            None => "none",
+        }
+        .into()
+    }
+
+    /// Actions in the order the shortcut editor lists them.
+    pub fn editable() -> Vec<Action> {
+        use Action::*;
+        let mut v = vec![NewTab, CloseTab, ClosePane, NextTab, PrevTab];
+        v.extend((1..=9).map(Tab));
+        v.extend([
+            SplitHorizontal, SplitVertical, NextPane, PrevPane, FocusLeft, FocusRight, FocusUp, FocusDown, DetachPane, MergeTab,
+            Copy, Paste, SelectAll, Find, ClearScrollback, ScrollPageUp, ScrollPageDown, FontBigger, FontSmaller, FontReset,
+            ToggleFullscreen, Preferences, Manual, About, Menu, Quit,
+        ]);
+        v
+    }
+}
+
+/// Configuration spelling of a key, e.g. "ctrl+shift+t" (parsed back by `parse_binding`).
+pub fn key_spec(m: Mods, k: &Key) -> String {
+    let mut s = String::new();
+    for (on, name) in [(m.ctrl, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+"), (m.sup, "super+")] {
+        if on {
+            s.push_str(name);
+        }
+    }
+    s.push_str(&match k {
+        Key::Char('+') => "plus".into(),
+        Key::Char(c) => c.to_string(),
+        Key::Named(n) => match n {
+            Named::Enter => "enter".into(),
+            Named::Tab => "tab".into(),
+            Named::Backspace => "backspace".into(),
+            Named::Escape => "escape".into(),
+            Named::Up => "up".into(),
+            Named::Down => "down".into(),
+            Named::Left => "left".into(),
+            Named::Right => "right".into(),
+            Named::Home => "home".into(),
+            Named::End => "end".into(),
+            Named::PageUp => "pageup".into(),
+            Named::PageDown => "pagedown".into(),
+            Named::Insert => "insert".into(),
+            Named::Delete => "delete".into(),
+            Named::Space => "space".into(),
+            Named::F(n) => format!("f{}", n),
+        },
+    });
+    s
+}
+
+/// A shortcut must not take a key that programs need for typing: letters,
+/// Enter, arrows and the like need Ctrl, Alt or ⌘; function keys do not.
+pub fn usable_shortcut(m: Mods, k: &Key) -> bool {
+    if m.ctrl || m.alt || m.sup {
+        return true;
+    }
+    match k {
+        Key::Named(Named::F(_)) => true,
+        Key::Named(Named::PageUp | Named::PageDown | Named::Insert | Named::Home | Named::End | Named::Delete) => m.shift,
+        _ => false,
+    }
+}
+
+fn same_key(kb: &KeyBinding, m: Mods, k: &Key) -> bool {
+    parse_binding(&kb.key, "none").map(|b| b.mods == m && &b.key == k).unwrap_or(false)
+}
+
+/// Give `a` exactly one shortcut (`Some`) or none at all, by editing the user
+/// bindings: the action's default keys are switched off with "none" entries.
+/// Returns the action that used the new key before, if another one did.
+pub fn set_shortcut(user: &mut Vec<KeyBinding>, a: Action, new: Option<(Mods, Key)>) -> Option<Action> {
+    let before = bindings_quiet(user);
+    let prev = new.as_ref().and_then(|(m, k)| lookup(&before, *m, k)).filter(|p| *p != a && *p != Action::None);
+    user.retain(|kb| Action::parse(&kb.action) != Some(a));
+    if let Some((m, k)) = &new {
+        user.retain(|kb| !same_key(kb, *m, k));
+    }
+    for d in default_bindings().into_iter().filter(|d| d.action == a) {
+        let replaced = new.as_ref().map(|(m, k)| *m == d.mods && *k == d.key).unwrap_or(false);
+        if !replaced && !user.iter().any(|kb| same_key(kb, d.mods, &d.key)) {
+            user.push(KeyBinding { key: key_spec(d.mods, &d.key), action: "none".into(), text: Option::None });
+        }
+    }
+    if let Some((m, k)) = new {
+        user.insert(0, KeyBinding { key: key_spec(m, &k), action: a.name(), text: Option::None });
+    }
+    prev
+}
+
+/// What a function key does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FnUse {
+    /// Goes to the program in the terminal.
+    Pass,
+    /// Types this text.
+    Text(String),
+    /// Runs a Lumora command.
+    Run(Action),
+}
+
+fn fkey(n: u8) -> Key {
+    Key::Named(Named::F(n))
+}
+
+/// What F`n` (without modifiers) does now.
+pub fn fn_use(bindings: &[Binding], n: u8) -> FnUse {
+    match lookup_binding(bindings, Mods::default(), &fkey(n)) {
+        Option::None => FnUse::Pass,
+        Some(b) => match b.action {
+            Action::None => FnUse::Pass,
+            Action::SendText => FnUse::Text(b.text.clone().unwrap_or_default()),
+            a => FnUse::Run(a),
+        },
+    }
+}
+
+/// Make F`n` (without modifiers) do `u`. The command keeps its other keys.
+pub fn set_fn_use(user: &mut Vec<KeyBinding>, n: u8, u: FnUse) {
+    let none = Mods::default();
+    user.retain(|kb| !same_key(kb, none, &fkey(n)));
+    let default = lookup(&default_bindings(), none, &fkey(n));
+    let spec = key_spec(none, &fkey(n));
+    match u {
+        FnUse::Pass => {
+            if default.is_some() {
+                user.insert(0, KeyBinding { key: spec, action: "none".into(), text: Option::None });
+            }
+        }
+        FnUse::Text(t) => user.insert(0, KeyBinding { key: spec, action: Action::SendText.name(), text: Some(t) }),
+        FnUse::Run(a) => {
+            if default != Some(a) {
+                user.insert(0, KeyBinding { key: spec, action: a.name(), text: Option::None });
+            }
+        }
+    }
+}
+
+/// F`n` back to what it does by default.
+pub fn reset_fn_use(user: &mut Vec<KeyBinding>, n: u8) {
+    user.retain(|kb| !same_key(kb, Mods::default(), &fkey(n)));
+}
+
+/// Text as typed in the editor: `\n` is Enter, `\t` Tab, `\e` Escape, `\\` a backslash.
+pub fn unescape_text(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('e') => out.push('\x1b'),
+            Some(o) => out.push(o),
+            Option::None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The inverse of `unescape_text`, for showing and editing.
+pub fn escape_text(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\r' | '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\x1b' => out.push_str("\\e"),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Back to the default keys of `a`.
+pub fn reset_shortcut(user: &mut Vec<KeyBinding>, a: Action) {
+    let defaults: Vec<Binding> = default_bindings().into_iter().filter(|d| d.action == a).collect();
+    user.retain(|kb| {
+        let parsed = Action::parse(&kb.action);
+        parsed != Some(a) && !(parsed == Some(Action::None) && defaults.iter().any(|d| same_key(kb, d.mods, &d.key)))
+    });
+}
+
 pub fn lookup(bindings: &[Binding], mods: Mods, key: &Key) -> Option<Action> {
-    bindings.iter().find(|b| b.mods == mods && &b.key == key).map(|b| b.action)
+    lookup_binding(bindings, mods, key).map(|b| b.action)
+}
+
+pub fn lookup_binding<'a>(bindings: &'a [Binding], mods: Mods, key: &Key) -> Option<&'a Binding> {
+    bindings.iter().find(|b| b.mods == mods && &b.key == key)
 }
 
 /// The first key bound to `a` (that is not shadowed), for menus.
@@ -297,8 +538,23 @@ pub fn binding_for(bindings: &[Binding], a: Action) -> Option<&Binding> {
 
 /// Human-readable shortcut, e.g. "⌘⇧D" (macOS) or "Ctrl+Shift+D".
 pub fn shortcut_label(bindings: &[Binding], a: Action) -> String {
-    let Some(b) = binding_for(bindings, a) else { return String::new() };
-    let key = match &b.key {
+    binding_for(bindings, a).map(|b| key_label(b.mods, &b.key)).unwrap_or_default()
+}
+
+/// Every key that currently runs `a` (not shadowed by another binding).
+pub fn shortcut_labels(bindings: &[Binding], a: Action) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for b in bindings.iter().filter(|b| b.action == a && lookup(bindings, b.mods, &b.key) == Some(a)) {
+        let l = key_label(b.mods, &b.key);
+        if !v.contains(&l) {
+            v.push(l);
+        }
+    }
+    v
+}
+
+pub fn key_label(m: Mods, k: &Key) -> String {
+    let key = match k {
         Key::Char(c) => c.to_ascii_uppercase().to_string(),
         Key::Named(n) => match n {
             Named::Enter => "Enter".into(),
@@ -319,7 +575,6 @@ pub fn shortcut_label(bindings: &[Binding], a: Action) -> String {
             Named::F(n) => format!("F{}", n),
         },
     };
-    let m = b.mods;
     if cfg!(target_os = "macos") {
         let mut s = String::new();
         if m.ctrl {
@@ -524,6 +779,48 @@ mod tests {
         let alt = Mods { alt: true, ..none };
         assert_eq!(encode_text("∫", Some('b'), alt), b"\x1bb");
         assert_eq!(encode_named(Named::F(5), none, false), b"\x1b[15~");
+    }
+
+    #[test]
+    fn action_names_round_trip() {
+        for a in Action::editable() {
+            assert_eq!(Action::parse(&a.name()), Some(a));
+        }
+        let mods = Mods { ctrl: true, shift: true, ..Mods::default() };
+        for k in [Key::Char('t'), Key::Char('+'), Key::Char(','), Key::Named(Named::F(5)), Key::Named(Named::PageUp)] {
+            let b = parse_binding(&key_spec(mods, &k), "copy").unwrap();
+            assert_eq!((b.mods, b.key), (mods, k));
+        }
+    }
+
+    #[test]
+    fn edit_shortcuts() {
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..Mods::default() };
+        let alt = Mods { alt: true, ..Mods::default() };
+        let mut user = Vec::new();
+        let old = binding_for(&bindings_quiet(&user), Action::NewTab).map(|b| (b.mods, b.key.clone())).unwrap();
+        // move "new tab" to Alt+N: the default key no longer opens a tab
+        assert_eq!(set_shortcut(&mut user, Action::NewTab, Some((alt, Key::Char('n')))), None);
+        let b = bindings_quiet(&user);
+        assert_eq!(lookup(&b, alt, &Key::Char('n')), Some(Action::NewTab));
+        assert_eq!(lookup(&b, old.0, &old.1), Some(Action::None));
+        assert_eq!(shortcut_labels(&b, Action::NewTab), vec![key_label(alt, &Key::Char('n'))]);
+        // taking another action's key reports it, and that action loses the key
+        let copy = binding_for(&b, Action::Copy).map(|b| (b.mods, b.key.clone())).unwrap();
+        assert_eq!(set_shortcut(&mut user, Action::Find, Some(copy.clone())), Some(Action::Copy));
+        assert_eq!(lookup(&bindings_quiet(&user), copy.0, &copy.1), Some(Action::Find));
+        // clearing leaves no key; reset brings the defaults back
+        set_shortcut(&mut user, Action::Find, None);
+        assert!(shortcut_labels(&bindings_quiet(&user), Action::Find).is_empty());
+        reset_shortcut(&mut user, Action::NewTab);
+        assert_eq!(lookup(&bindings_quiet(&user), old.0, &old.1), Some(Action::NewTab));
+        assert_eq!(lookup(&bindings_quiet(&user), alt, &Key::Char('n')), None);
+        assert!(user.iter().all(|kb| parse_binding(&kb.key, &kb.action).is_some()));
+        // plain letters are refused, function keys are fine
+        assert!(!usable_shortcut(Mods::default(), &Key::Char('a')));
+        assert!(!usable_shortcut(Mods { shift: true, ..Mods::default() }, &Key::Char('a')));
+        assert!(usable_shortcut(Mods::default(), &Key::Named(Named::F(5))));
+        assert!(usable_shortcut(ctrl_shift, &Key::Char('a')));
     }
 
     #[test]

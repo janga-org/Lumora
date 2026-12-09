@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::config::{Config, THEMES};
 use crate::graphics::ImageData;
-use crate::input::{Action, Key, Named};
+use crate::input::{self, Action, Key, Mods, Named};
 use crate::mux::Rect;
 use crate::scene::{alpha, mix, push_label, rgba, ui_units, ImageDraw, Layer, Palette};
 
@@ -59,6 +59,8 @@ pub enum Apply {
     Restart,
     /// UI language changed (menus are rebuilt).
     Language,
+    /// Keyboard shortcuts changed (bindings and menus are rebuilt).
+    Keys,
 }
 
 pub enum UiResult {
@@ -120,6 +122,7 @@ enum Field {
     OptionAlt,
     Renderer,
     Decorations,
+    Shortcuts,
 }
 
 fn fields() -> Vec<Field> {
@@ -130,6 +133,7 @@ fn fields() -> Vec<Field> {
     }
     v.push(Renderer);
     v.push(Decorations);
+    v.push(Shortcuts);
     v
 }
 
@@ -141,6 +145,66 @@ pub struct Prefs {
     pub dirty: bool,
     pub status: String,
     hover: Option<(i32, i32)>,
+    /// The keyboard shortcut page, when open.
+    keys: Option<KeysPage>,
+}
+
+#[derive(Default)]
+struct KeysPage {
+    sel: usize,
+    top: usize,
+    /// Waiting for the new key of the selected action.
+    capture: bool,
+}
+
+type KeysButtonRect = (Rect, KeysButton, &'static str);
+
+#[derive(Clone, Copy, PartialEq)]
+enum KeysButton {
+    ResetAll,
+    Back,
+    Save,
+}
+
+/// Name of an action in the shortcut list.
+pub fn action_title(a: Action) -> String {
+    use Action::*;
+    let en = match a {
+        NewTab => "New Tab",
+        CloseTab => "Close Tab",
+        ClosePane => "Close Pane",
+        NextTab => "Next Tab",
+        PrevTab => "Previous Tab",
+        Tab(n) => return tf("Go to Tab {}", &[&n]),
+        SplitHorizontal => "Split Left/Right",
+        SplitVertical => "Split Top/Bottom",
+        NextPane => "Next Pane",
+        PrevPane => "Previous Pane",
+        FocusLeft => "Focus Pane on the Left",
+        FocusRight => "Focus Pane on the Right",
+        FocusUp => "Focus Pane Above",
+        FocusDown => "Focus Pane Below",
+        DetachPane => "Move Pane to New Tab",
+        MergeTab => "Merge Tab with Neighbour",
+        Copy => "Copy",
+        Paste => "Paste",
+        SelectAll => "Select All",
+        Find => "Find…",
+        ClearScrollback => "Clear Scrollback",
+        ScrollPageUp => "Scroll a Page Up",
+        ScrollPageDown => "Scroll a Page Down",
+        FontBigger => "Bigger Text",
+        FontSmaller => "Smaller Text",
+        FontReset => "Actual Text Size",
+        ToggleFullscreen => "Full Screen",
+        Preferences => "Preferences…",
+        Manual => "Lumora Manual",
+        About => "About Lumora",
+        Menu => "Menu",
+        Quit => "Quit Lumora",
+        SendText | None => "None",
+    };
+    t(en).into()
 }
 
 pub struct About {
@@ -219,6 +283,20 @@ impl Ui {
         !matches!(self.overlay, Overlay::None)
     }
 
+    /// A text field is being edited: typed text goes to `text`.
+    pub fn wants_text(&self) -> bool {
+        false
+    }
+
+    pub fn text(&mut self, s: &str) {
+        let _ = s;
+    }
+
+    /// Waiting for a new shortcut: menu key equivalents must not swallow it.
+    pub fn capturing_keys(&self) -> bool {
+        matches!(&self.overlay, Overlay::Prefs(Prefs { keys: Some(KeysPage { capture: true, .. }), .. }))
+    }
+
     pub fn set_geo(&mut self, w: i32, h: i32, cw: i32, ch: i32, sc: f32) {
         self.geo = Geo { w, h, cw: cw.max(1), ch: ch.max(1), sc };
         if let Overlay::Manual(m) = &mut self.overlay {
@@ -243,7 +321,7 @@ impl Ui {
         if !current.is_empty() && !families.iter().any(|f| f == current) {
             families.insert(0, current.to_string());
         }
-        self.overlay = Overlay::Prefs(Prefs { sel: 0, families, current: current.to_string(), dirty: false, status: String::new(), hover: None });
+        self.overlay = Overlay::Prefs(Prefs { sel: 0, families, current: current.to_string(), dirty: false, status: String::new(), hover: None, keys: None });
     }
 
     pub fn open_about(&mut self, info: Vec<(String, String)>) {
@@ -326,6 +404,34 @@ impl Ui {
             x += bw + g.cw;
         }
         (d, rows, buttons)
+    }
+
+    /// Shortcut page: the dialog, visible list rows (with their action index) and buttons.
+    fn keys_layout(&self, top: usize) -> (Dialog, Vec<(Rect, usize)>, Vec<KeysButtonRect>) {
+        let (d, _, _) = self.prefs_layout();
+        let g = self.geo;
+        let foot = g.ch * 3;
+        let row_h = (g.ch as f32 * 1.45) as i32;
+        let body_top = d.rect.y + d.head + g.ch / 2;
+        let body_h = d.rect.h - d.head - foot - g.ch - g.ch / 2;
+        let vis = (body_h / row_h).max(1) as usize;
+        let n = Action::editable().len();
+        let rows = (top..n.min(top + vis))
+            .enumerate()
+            .map(|(i, a)| (Rect { x: d.rect.x + g.cw * 2, y: body_top + i as i32 * row_h, w: d.rect.w - g.cw * 4, h: row_h }, a))
+            .collect();
+        let by = d.rect.y + d.rect.h - foot + g.ch / 2;
+        let bh = g.ch * 2;
+        let bw = |l: &str| text_w(l, g.cw) + g.cw * 3;
+        let (reset, back, save) = (t("Reset All"), t("Back"), t("Save"));
+        let save_r = Rect { x: d.rect.x + d.rect.w - g.cw * 2 - bw(save), y: by, w: bw(save), h: bh };
+        let back_r = Rect { x: save_r.x - g.cw - bw(back), y: by, w: bw(back), h: bh };
+        let reset_r = Rect { x: d.rect.x + g.cw * 2, y: by, w: bw(reset), h: bh };
+        (d, rows, vec![(reset_r, KeysButton::ResetAll, reset), (back_r, KeysButton::Back, back), (save_r, KeysButton::Save, save)])
+    }
+
+    fn keys_visible(&self) -> usize {
+        self.keys_layout(0).1.len().max(1)
     }
 
     /// Value box of a preferences row and its "‹" / "›" (or "−" / "+") hot spots.
@@ -445,9 +551,15 @@ impl Ui {
 
     pub fn wheel(&mut self, lines: isize) -> bool {
         let rows = self.geo_rows();
+        let self_vis = self.keys_visible();
         match &mut self.overlay {
             Overlay::Manual(m) => {
                 m.scroll(-lines, rows);
+                true
+            }
+            Overlay::Prefs(Prefs { keys: Some(kp), .. }) => {
+                let max = Action::editable().len().saturating_sub(self_vis) as isize;
+                kp.top = (kp.top as isize - lines).clamp(0, max) as usize;
                 true
             }
             Overlay::None => false,
@@ -460,8 +572,9 @@ impl Ui {
         (body.h / self.geo.ch).max(1) as usize
     }
 
-    pub fn key(&mut self, k: &Key, cfg: &mut Config) -> UiResult {
+    pub fn key(&mut self, k: &Key, mods: Mods, cfg: &mut Config) -> UiResult {
         let rows = self.geo_rows();
+        let vis = self.keys_visible();
         match &mut self.overlay {
             Overlay::None => UiResult::Ignored,
             Overlay::Menu(m) => {
@@ -490,10 +603,15 @@ impl Ui {
                 }
                 UiResult::Handled
             }
+            Overlay::Prefs(p) if p.keys.is_some() => keys_key(p, k, mods, cfg, vis),
             Overlay::Prefs(p) => {
                 let f = fields();
                 match k {
                     Key::Named(Named::Escape) => self.close(),
+                    Key::Named(Named::Enter | Named::Space | Named::Right) if f[p.sel] == Field::Shortcuts => {
+                        p.keys = Some(KeysPage::default());
+                        p.status.clear();
+                    }
                     Key::Named(Named::Down) => p.sel = (p.sel + 1) % f.len(),
                     Key::Named(Named::Up) => p.sel = (p.sel + f.len() - 1) % f.len(),
                     Key::Named(Named::Left) | Key::Named(Named::Right) | Key::Named(Named::Enter) | Key::Named(Named::Space) => {
@@ -554,6 +672,9 @@ impl Ui {
     }
 
     fn prefs_click(&mut self, x: i32, y: i32, cfg: &mut Config) -> UiResult {
+        if let Overlay::Prefs(Prefs { keys: Some(kp), .. }) = &self.overlay {
+            return self.keys_click(x, y, kp.top, cfg);
+        }
         let (d, rows, buttons) = self.prefs_layout();
         if d.close.contains(x, y) || !d.rect.contains(x, y) {
             self.close();
@@ -576,6 +697,11 @@ impl Ui {
             let (b, dec, _) = self.value_box(*r);
             let Overlay::Prefs(p) = &mut self.overlay else { unreachable!() };
             p.sel = i;
+            if f[i] == Field::Shortcuts {
+                p.keys = Some(KeysPage::default());
+                p.status.clear();
+                return UiResult::Handled;
+            }
             if !b.contains(x, y) && !is_toggle(f[i]) {
                 return UiResult::Handled;
             }
@@ -588,7 +714,101 @@ impl Ui {
         UiResult::Handled
     }
 
+    fn keys_click(&mut self, x: i32, y: i32, top: usize, cfg: &mut Config) -> UiResult {
+        let (d, rows, buttons) = self.keys_layout(top);
+        let Overlay::Prefs(p) = &mut self.overlay else { unreachable!() };
+        if d.close.contains(x, y) || !d.rect.contains(x, y) {
+            self.close();
+            return UiResult::Handled;
+        }
+        let Some(kp) = &mut p.keys else { unreachable!() };
+        for (r, b, _) in &buttons {
+            if r.contains(x, y) {
+                match b {
+                    KeysButton::Back => p.keys = None,
+                    KeysButton::Save => return UiResult::Cmd(Cmd::SaveConfig),
+                    KeysButton::ResetAll => {
+                        cfg.keys.clear();
+                        kp.capture = false;
+                        p.dirty = true;
+                        p.status = t("All shortcuts are back to their defaults").into();
+                        return UiResult::Changed(Apply::Keys);
+                    }
+                }
+                return UiResult::Handled;
+            }
+        }
+        if let Some((_, i)) = rows.iter().find(|(r, _)| r.contains(x, y)) {
+            kp.sel = *i;
+            kp.capture = true;
+            p.status.clear();
+        }
+        UiResult::Handled
+    }
+
     // ---- drawing ---------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_keys(&self, l: &mut Layer, p: &Prefs, kp: &KeysPage, pal: &Palette, cfg: &Config, panel: [u8; 3], border: [u8; 3], r: f32) {
+        let g = self.geo;
+        let dim = pal.tab_inactive_text;
+        dim_backdrop(l, &g, pal);
+        let (d, rows, buttons) = self.keys_layout(kp.top);
+        dialog_frame(l, &d, &g, pal, panel, border, r, t("Keyboard Shortcuts"));
+        let acts = Action::editable();
+        let bindings = input::bindings_quiet(&cfg.keys);
+        let hov = |rc: Rect| p.hover.map(|(x, y)| rc.contains(x, y)).unwrap_or(false);
+        for (row, i) in &rows {
+            let ty = row.y + (row.h - g.ch) / 2;
+            let sel = kp.sel == *i;
+            if sel {
+                l.quad(*row, rgba(mix(panel, pal.fg, 0.06)), 6.0 * g.sc);
+                l.quad(Rect { x: row.x, y: row.y + row.h / 4, w: (3.0 * g.sc) as i32, h: row.h / 2 }, rgba(pal.cursor), 1.5 * g.sc);
+            } else if hov(*row) {
+                l.quad(*row, rgba(mix(panel, pal.fg, 0.03)), 6.0 * g.sc);
+            }
+            let name = action_title(acts[*i]);
+            push_label(l, &name, row.x + g.cw, ty, g.cw, 34, rgba(pal.fg), false);
+            let (text, color, bold) = if sel && kp.capture {
+                (t("Press the new shortcut…").to_string(), pal.cursor, true)
+            } else {
+                let v = input::shortcut_labels(&bindings, acts[*i]);
+                if v.is_empty() { (t("None").to_string(), dim, false) } else { (v.join("   "), pal.fg, false) }
+            };
+            let max = ((row.w - text_w(&name, g.cw).min(34 * g.cw)) / g.cw - 4).max(4);
+            let w = text_w(&text, g.cw).min(max * g.cw);
+            push_label(l, &text, row.x + row.w - g.cw - w, ty, g.cw, max as usize, rgba(color), bold);
+        }
+        // scroll position
+        let n = acts.len();
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            if rows.len() < n {
+                let track = Rect { x: d.rect.x + d.rect.w - g.cw, y: first.0.y, w: (3.0 * g.sc) as i32, h: last.0.y + last.0.h - first.0.y };
+                let h = (track.h * rows.len() as i32 / n as i32).max(g.ch);
+                let y = track.y + (track.h - h) * kp.top as i32 / (n - rows.len()).max(1) as i32;
+                l.quad(Rect { y, h, ..track }, alpha(pal.fg, 60), 1.5 * g.sc);
+            }
+        }
+        for (b, kind, label) in &buttons {
+            let primary = *kind == KeysButton::Save;
+            let fill = if primary && p.dirty { pal.cursor } else if hov(*b) { mix(panel, pal.fg, 0.14) } else { mix(panel, pal.fg, 0.07) };
+            l.quad(*b, rgba(fill), 7.0 * g.sc);
+            if !(primary && p.dirty) {
+                outline(l, *b, rgba(border), 7.0 * g.sc);
+            }
+            let tc = if primary && p.dirty { pal.bg } else { pal.fg };
+            push_label(l, label, b.x + (b.w - text_w(label, g.cw)) / 2, b.y + (b.h - g.ch) / 2, g.cw, 20, rgba(tc), primary);
+        }
+        let status = if !p.status.is_empty() {
+            p.status.clone()
+        } else if kp.capture {
+            t("Press the keys to use · Esc cancels").into()
+        } else {
+            t("↑↓ move · Enter change · Del remove · R default · Esc back").into()
+        };
+        let sy = d.rect.y + d.rect.h - g.ch * 3 - g.ch / 2;
+        push_label(l, &status, d.rect.x + g.cw * 2, sy, g.cw, ((d.rect.w - g.cw * 4) / g.cw) as usize, rgba(dim), false);
+    }
 
     pub fn draw(&self, pal: &Palette, cfg: &Config) -> Option<Layer> {
         let g = self.geo;
@@ -621,6 +841,10 @@ impl Ui {
                     }
                 }
             }
+            Overlay::Prefs(Prefs { keys: Some(kp), .. }) => {
+                let Overlay::Prefs(p) = &self.overlay else { unreachable!() };
+                self.draw_keys(&mut l, p, kp, pal, cfg, panel, border, r);
+            }
             Overlay::Prefs(p) => {
                 dim_backdrop(&mut l, &g, pal);
                 let (d, rows, buttons) = self.prefs_layout();
@@ -650,7 +874,8 @@ impl Ui {
                     outline(&mut l, b, rgba(border), 6.0 * g.sc);
                     let numeric = matches!(field, Field::FontSize | Field::LineHeight | Field::Padding);
                     let (a, z) = if numeric { ("−", "+") } else { ("‹", "›") };
-                    for (hs, s) in [(dec, a), (inc, z)] {
+                    let arrows: &[(Rect, &str)] = if *field == Field::Shortcuts { &[(inc, z)] } else { &[(dec, a), (inc, z)] };
+                    for &(hs, s) in arrows {
                         if hov(hs) {
                             l.quad(hs, alpha(pal.fg, 30), 6.0 * g.sc);
                         }
@@ -837,6 +1062,76 @@ fn dialog_frame(l: &mut Layer, d: &Dialog, g: &Geo, pal: &Palette, panel: [u8; 3
 
 // ---- preferences model ---------------------------------------------------------
 
+const SUPER: &str = if cfg!(target_os = "macos") { "⌘" } else { "Super" };
+
+/// A key on the shortcut page.
+fn keys_key(p: &mut Prefs, k: &Key, mods: Mods, cfg: &mut Config, vis: usize) -> UiResult {
+    let acts = Action::editable();
+    let Some(kp) = &mut p.keys else { return UiResult::Handled };
+    if kp.capture {
+        if matches!(k, Key::Named(Named::Escape)) {
+            kp.capture = false;
+            p.status.clear();
+            return UiResult::Handled;
+        }
+        let label = input::key_label(mods, k);
+        if !input::usable_shortcut(mods, k) {
+            p.status = tf("{} needs Ctrl, Alt or {} (function keys work alone)", &[&label, &SUPER]);
+            return UiResult::Handled;
+        }
+        let a = acts[kp.sel];
+        let prev = input::set_shortcut(&mut cfg.keys, a, Some((mods, k.clone())));
+        kp.capture = false;
+        p.dirty = true;
+        p.status = match prev {
+            Some(o) => tf("{} now runs “{}” instead of “{}”", &[&label, &action_title(a), &action_title(o)]),
+            None => tf("{} now runs “{}”", &[&label, &action_title(a)]),
+        };
+        return UiResult::Changed(Apply::Keys);
+    }
+    let n = acts.len();
+    let mut changed = false;
+    match k {
+        Key::Named(Named::Escape) => {
+            p.keys = None;
+            p.status.clear();
+            return UiResult::Handled;
+        }
+        Key::Named(Named::Down) => kp.sel = (kp.sel + 1).min(n - 1),
+        Key::Named(Named::Up) => kp.sel = kp.sel.saturating_sub(1),
+        Key::Named(Named::PageDown) => kp.sel = (kp.sel + vis).min(n - 1),
+        Key::Named(Named::PageUp) => kp.sel = kp.sel.saturating_sub(vis),
+        Key::Named(Named::Home) => kp.sel = 0,
+        Key::Named(Named::End) => kp.sel = n - 1,
+        Key::Named(Named::Enter | Named::Space) => {
+            kp.capture = true;
+            p.status.clear();
+        }
+        Key::Named(Named::Backspace | Named::Delete) => {
+            input::set_shortcut(&mut cfg.keys, acts[kp.sel], None);
+            p.status = tf("“{}” has no shortcut now", &[&action_title(acts[kp.sel])]);
+            changed = true;
+        }
+        Key::Char('r') => {
+            input::reset_shortcut(&mut cfg.keys, acts[kp.sel]);
+            p.status = tf("“{}” is back to its default shortcut", &[&action_title(acts[kp.sel])]);
+            changed = true;
+        }
+        Key::Char('s') => return UiResult::Cmd(Cmd::SaveConfig),
+        _ => {}
+    }
+    if kp.sel < kp.top {
+        kp.top = kp.sel;
+    } else if kp.sel >= kp.top + vis {
+        kp.top = kp.sel + 1 - vis;
+    }
+    if changed {
+        p.dirty = true;
+        return UiResult::Changed(Apply::Keys);
+    }
+    UiResult::Handled
+}
+
 fn label(f: Field) -> &'static str {
     match f {
         Field::Language => "Language",
@@ -853,6 +1148,7 @@ fn label(f: Field) -> &'static str {
         Field::OptionAlt => "Option key as Alt",
         Field::Renderer => "Renderer",
         Field::Decorations => "Window decorations",
+        Field::Shortcuts => "Keyboard shortcuts",
     }
 }
 
@@ -905,6 +1201,7 @@ fn value(cfg: &Config, f: Field, families: &[String]) -> String {
         Field::OptionAlt => t(OPT_ALT[pick(&OPT_ALT, &cfg.macos_option_as_alt)].1).into(),
         Field::Renderer => t(RENDERERS[pick(&RENDERERS, &cfg.renderer)].1).into(),
         Field::Decorations => t(DECOR[pick(&DECOR, &cfg.window_decorations)].1).into(),
+        Field::Shortcuts => t("Change…").into(),
     }
 }
 
@@ -989,6 +1286,8 @@ fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
             cfg.window_decorations = DECOR[cycle(3, pick(&DECOR, &cfg.window_decorations), d)].0.into();
             Apply::Restart
         }
+        // opens its own page instead of cycling a value
+        Field::Shortcuts => Apply::Other,
     }
 }
 
@@ -1244,12 +1543,41 @@ mod tests {
         ui.set_geo(800, 600, 8, 16, 1.0);
         ui.open_menu(10, 10, vec![MenuItem::new("a", String::new(), Cmd::EditConfig), MenuItem::sep(), MenuItem::new("b", String::new(), Cmd::SaveConfig)]);
         let mut c = Config::default();
-        ui.key(&Key::Named(Named::Down), &mut c);
-        ui.key(&Key::Named(Named::Down), &mut c);
-        match ui.key(&Key::Named(Named::Enter), &mut c) {
+        ui.key(&Key::Named(Named::Down), Mods::default(), &mut c);
+        ui.key(&Key::Named(Named::Down), Mods::default(), &mut c);
+        match ui.key(&Key::Named(Named::Enter), Mods::default(), &mut c) {
             UiResult::Cmd(Cmd::SaveConfig) => {}
             _ => panic!("expected b"),
         }
         assert!(!ui.is_open());
     }
+    #[test]
+    fn shortcut_page_changes_a_binding() {
+        let mut ui = Ui::new();
+        ui.set_geo(1200, 900, 9, 18, 1.0);
+        let mut c = Config::default();
+        ui.open_prefs(vec!["A".into()], "A");
+        let n = fields().len();
+        for _ in 0..n - 1 {
+            ui.key(&Key::Named(Named::Down), Mods::default(), &mut c);
+        }
+        ui.key(&Key::Named(Named::Enter), Mods::default(), &mut c);
+        assert!(!ui.capturing_keys());
+        ui.key(&Key::Named(Named::Enter), Mods::default(), &mut c);
+        assert!(ui.capturing_keys());
+        // a plain letter is refused and capture goes on
+        ui.key(&Key::Char('x'), Mods::default(), &mut c);
+        assert!(ui.capturing_keys() && c.keys.is_empty());
+        let alt = Mods { alt: true, ..Mods::default() };
+        assert!(matches!(ui.key(&Key::Char('n'), alt, &mut c), UiResult::Changed(Apply::Keys)));
+        assert!(!ui.capturing_keys());
+        let b = input::bindings_quiet(&c.keys);
+        assert_eq!(input::lookup(&b, alt, &Key::Char('n')), Some(Action::NewTab));
+        // Esc goes back to the main page, a second Esc closes preferences
+        ui.key(&Key::Named(Named::Escape), Mods::default(), &mut c);
+        assert!(ui.is_open());
+        ui.key(&Key::Named(Named::Escape), Mods::default(), &mut c);
+        assert!(!ui.is_open());
+    }
+
 }

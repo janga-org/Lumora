@@ -81,7 +81,7 @@ While dragging, the drop position is previewed as a highlighted rectangle. Dropp
 | Open the menu | (menu bar) | F10 |
 | Quit | ⌘Q | close the window |
 
-Shortcuts follow key positions (US layout), so they work with any input source, Korean included. Change them with `[[keys]]` in the configuration (chapter 8).
+Shortcuts follow key positions (US layout), so they work with any input source, Korean included. Change them in Preferences → Keyboard shortcuts, or with `[[keys]]` in the configuration (chapter 8). Menus always show the keys in use.
 
 ## 5. Menus
 
@@ -109,10 +109,15 @@ Open with ⌘, (Linux Ctrl+Shift+,) or "Preferences…" in a menu. Changes apply
 | Option as Alt (macOS) | left · right · both · none (after restart) |
 | Renderer | auto (GPU, else CPU) · GPU · CPU (after restart) |
 | Window decorations | auto · system title bar · Lumora tab bar (after restart) |
+| Keyboard shortcuts | Change… opens the shortcut list (below) |
 
 On the Orange Pi RV2, automatic mode uses CPU rendering to avoid a crash in the board's PowerVR driver.
 
 Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration file (opens `$EDITOR` in a new tab), defaults, close, save.
+
+### Keyboard shortcuts
+
+Choose **Keyboard shortcuts → Change…** to list every command with its keys. Select a command and press Enter (or click it), then press the new combination; Esc cancels. Letters, Enter, arrows and similar keys need Ctrl, Alt or ⌘ (Super on Linux); function keys work alone. If the key belonged to another command, that command loses it and the status line says so. Del removes a command's shortcut, R restores its default, **Reset All** restores every default. Changes take effect at once and appear in the ≡ menu, the pane menu and the macOS menu bar; **Save** keeps them. On macOS only ⌘ shortcuts appear in the menu bar; the others still work.
 
 ## 7. Images and vector graphics
 
@@ -151,6 +156,8 @@ fb_mouse = "/dev/input/mice"    # framebuffer mouse, "" = none
 key = "super+shift+enter"
 action = "split_vertical"
 ```
+
+Shortcuts changed in Preferences are saved as `[[keys]]` entries; `action = "none"` switches a default key off.
 
 A `[colors]` table replaces the theme (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split, and a 16-color palette).
 

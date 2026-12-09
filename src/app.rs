@@ -98,6 +98,8 @@ pub struct Core {
     pub font_size: f32,
     pub geom: Geom,
     pub ui: Ui,
+    /// The shortcut editor was waiting for a key at the last UI event.
+    capturing_keys: bool,
     pub mods: Mods,
     pub cursor: (i32, i32),
     pub focused: bool,
@@ -246,6 +248,7 @@ impl Core {
             fonts,
             geom,
             ui: Ui::new(),
+            capturing_keys: false,
             mods: Mods::default(),
             cursor: (-1, -1),
             focused: true,
@@ -454,19 +457,36 @@ impl Core {
         }
         if self.ui.is_open() {
             if let Some(k) = key {
-                let r = self.ui.key(k, &mut self.cfg);
+                let r = self.ui.key(k, self.mods, &mut self.cfg);
                 self.ui_result(r);
             }
             self.out.redraw = true;
             return true;
         }
         if let Some(k) = key {
-            if let Some(a) = input::lookup(&self.bindings, self.mods, k) {
-                self.action(a);
-                return true;
+            match input::lookup_binding(&self.bindings, self.mods, k).map(|b| (b.action, b.text.clone())) {
+                // a key switched off goes to the program
+                None | Some((Action::None, _)) => {}
+                Some((Action::SendText, text)) => {
+                    let text = text.unwrap_or_default();
+                    if !text.is_empty() {
+                        self.write_active(text.as_bytes());
+                    }
+                    return true;
+                }
+                Some((a, _)) => {
+                    self.action(a);
+                    return true;
+                }
             }
         }
         false
+    }
+
+    /// Text typed while a dialog wants text (shortcut editor).
+    pub fn ui_text(&mut self, text: &str) {
+        self.ui.text(text);
+        self.out.redraw = true;
     }
 
     pub fn shortcut(&self, a: Action) -> String {
@@ -572,7 +592,7 @@ impl Core {
                 }
                 Ok(())
             }
-            Action::None => Ok(()),
+            Action::None | Action::SendText => Ok(()),
         };
         if let Err(e) = res {
             log::error!("{:?}: {}", a, e);
@@ -650,6 +670,9 @@ impl Core {
             crate::i18n::set(crate::i18n::Lang::parse(&cfg.language));
             self.out.menus_changed = true;
         }
+        if cfg.keys != self.cfg.keys {
+            self.out.menus_changed = true;
+        }
         self.cfg = cfg;
         self.bindings = input::bindings(&self.cfg.keys);
         self.apply(Apply::Colors);
@@ -682,6 +705,10 @@ impl Core {
                 // CJK fallback order follows the language
                 self.apply(Apply::Fonts);
             }
+            Apply::Keys => {
+                self.bindings = input::bindings(&self.cfg.keys);
+                self.out.menus_changed = true;
+            }
         }
         self.out.redraw = true;
     }
@@ -696,6 +723,12 @@ impl Core {
                 }
             }
             UiResult::Handled | UiResult::Ignored => {}
+        }
+        // the macOS menu bar drops its key equivalents while a new shortcut is being typed
+        let capturing = self.ui.capturing_keys();
+        if capturing != self.capturing_keys {
+            self.capturing_keys = capturing;
+            self.out.menus_changed = true;
         }
         self.out.redraw = true;
     }
