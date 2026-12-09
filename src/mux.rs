@@ -646,8 +646,10 @@ impl Mux {
                     layout.window_buttons.push((Rect { x: right + k as i32 * bw, y: 0, w: bw, h: btn }, kind));
                 }
             }
-            let menu_w = if cfg!(target_os = "linux") { btn.max(m.cell_w * 7) } else { btn };
-            let edit_w = if cfg!(target_os = "linux") { btn.max(m.cell_w * 6) } else { 0 };
+            // Linux shows text buttons: size them to the translated label plus a cell each side.
+            let text_w = |s: &'static str| (unicode_width::UnicodeWidthStr::width(crate::i18n::t(s)) as i32 + 2) * m.cell_w;
+            let menu_w = if cfg!(target_os = "linux") { btn.max(text_w("Menu")) } else { btn };
+            let edit_w = if cfg!(target_os = "linux") { btn.max(text_w("Edit")) } else { 0 };
             let menu_x = right - menu_w;
             let edit_x = menu_x - edit_w;
             let avail = edit_x - left - btn;

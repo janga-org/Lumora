@@ -1,183 +1,200 @@
-[English](MANUAL.md) · [한국어](MANUAL.ko.md)
+[English](MANUAL.md) · [中文](MANUAL.zh.md) · [日本語](MANUAL.ja.md) · [Tiếng Việt](MANUAL.vi.md) · [한국어](MANUAL.ko.md)
 
-# Lumora Manual
+# Lumora マニュアル
 
-Lumora is a GPU-accelerated terminal for macOS and Linux (x86_64, arm64 and riscv64). It has tabs and split panes, mouse-driven tab merging and splitting, inline images (Kitty, iTerm2, Sixel), Tektronix 4010/4014 and ReGIS vector graphics, and a Linux framebuffer mode that runs without X11 or Wayland.
+Lumora は macOS と Linux（x86_64・arm64・riscv64）で使える GPU アクセラレーション対応のターミナルです。タブと画面分割、マウスによるタブの結合・分割、ターミナル内の画像（Kitty・iTerm2・Sixel）、Tektronix 4010/4014 と ReGIS のベクターグラフィックス、そして X11 や Wayland なしで動く Linux フレームバッファモードに対応しています。メニュー、環境設定、このマニュアルは英語・中国語・日本語・ベトナム語・韓国語で表示できます。
 
-## 1. Getting started
+## 1. はじめに
 
-- macOS: move `Lumora.app` to Applications and open it.
-- Linux: copy `lumora-linux-<arch>` to a folder on your `PATH` as `lumora` and run it.
-- Lumora starts your login shell. Run another program with `lumora -e htop`.
+- macOS：`Lumora.app` を「アプリケーション」フォルダへ移動して開きます。
+- Ubuntu：`sudo apt install ./lumora_<バージョン>_ubuntu24.04_<アーキテクチャ>.deb`（amd64・arm64・riscv64）。
+- その他の Linux：`lumora-linux-<アーキテクチャ>` を `PATH` 上のフォルダに `lumora` という名前でコピーして実行します。
+- Lumora はログインシェルを起動します。別のプログラムは `lumora -e htop` のように実行します。
 
-| Command | Meaning |
+| コマンド | 意味 |
 | --- | --- |
-| `lumora` | Start the login shell |
-| `lumora -e program args…` | Run a program instead of the shell |
-| `lumora --config file` | Use another configuration file |
-| `lumora --renderer auto/gpu/cpu` | Choose the renderer (same as `LUMORA_RENDERER`) |
-| `lumora --fb [/dev/fb0]` | Linux framebuffer mode |
-| `lumora --print-config` | Print a commented default configuration |
-| `lumora -V` / `-h` | Version / help |
+| `lumora` | ログインシェルを起動 |
+| `lumora -e プログラム 引数…` | シェルの代わりにプログラムを実行 |
+| `lumora --config ファイル` | 別の設定ファイルを使う |
+| `lumora --renderer auto/gpu/cpu` | 描画方式を選ぶ（`LUMORA_RENDERER` と同じ） |
+| `lumora --fb [/dev/fb0]` | Linux フレームバッファモード |
+| `lumora --print-config` | コメント付きの既定の設定を出力 |
+| `lumora -V` / `-h` | バージョン / ヘルプ |
 
-## 2. The window
+## 2. ウインドウ
 
-- **Tab bar**: tabs sit side by side at the top. On macOS the bar is merged with the title bar, right of the window buttons.
-- **Tabs** show a number and a title; split tabs get a pane count such as `⧉2`. A close button `×` appears on hover.
-- **＋ button**: opens a new tab.
-- **≡ button**: opens the Lumora menu (new tab, splits, merge, font size, preferences, manual, about, quit).
-- **Split lines** between panes light up on hover; drag them to resize.
+- **タブバー**：タブは上部に横に並びます。macOS ではタイトルバーと一体になり、ウインドウボタンの右に置かれます。
+- **タブ**には番号とタイトルが表示され、分割したタブには `⧉2` のようにペイン数が付きます。ポインタを合わせると閉じるボタン `×` が出ます。
+- **＋ ボタン**：新しいタブを開きます。
+- **≡ ボタン**：Lumora メニューを開きます（新しいタブ、分割、結合、文字サイズ、環境設定、マニュアル、情報、終了）。
+- **分割線**：ペインの間の線です。ポインタを合わせると明るくなり、ドラッグで大きさを変えます。
+- **検索**（⌘F、Linux は Ctrl+Shift+F）：ペインの右上に検索欄が出て、スクロールバック全体を大文字と小文字を区別せずに検索します。Enter か ↓ で次、Shift+Enter か ↑ で前の結果へ移り、Esc で閉じます。見つかった箇所はすべて強調されます。
+- **リンク**：テキスト中の URL と、プログラムが送ったリンク（OSC 8）に下線が付きます。⌘（Linux は Ctrl）を押しながらクリックすると開きます。右クリックメニューには「リンクを開く」「リンクをコピー」があります。開くのは http、https、file、ftp、mailto のリンクだけです。
+- **通知**：プログラムは OSC 9 または OSC 777 でデスクトップ通知を出せます（1 秒に 1 件まで。Linux では `notify-send` を使用）。
+- **文字**：カラー絵文字、結合文字（ベトナム語の声調記号など）、ハングル字母はセルの中で合成されます。合字を持つフォントで「合字」をオンにすると、`->` や `!=` などがつながって描かれます。
 
-## 3. Mouse
+## 3. マウス
 
-| Action | Result |
+| 操作 | 結果 |
 | --- | --- |
-| Click a tab | Switch to it |
-| Click a tab's `×`, or middle-click it | Close the tab |
-| Drag a tab sideways | Reorder tabs |
-| Drag a tab down onto a pane | **Merge**: its panes join the visible tab, on the side where you drop |
-| Right-click a tab | Tab menu (close, merge with left/right tab, move) |
-| Drag empty tab bar space | Move the window (double-click maximizes) |
-| Wheel over the tab bar | Switch tabs |
-| Drag a split line | Resize panes |
-| Drag in a pane | Select text (double-click word, triple-click line) |
-| Shift + click | Extend the selection / select while an app uses the mouse |
-| Ctrl+Shift + drag (also ⌘⌥ + drag on macOS) | **Move a pane**: drop it next to another pane, or on the tab bar to make it a new tab. Passing over a tab while dragging shows that tab, so panes can move between tabs |
-| Right-click in a pane | Pane menu (copy, paste, select all, split, move to new tab, close …) |
-| Middle-click | Paste |
-| Wheel | Scroll back (full-screen apps get arrow keys or mouse reports) |
+| タブをクリック | そのタブへ切り替え |
+| タブの `×` をクリック、または中ボタンでクリック | タブを閉じる |
+| タブを左右にドラッグ | タブの順序を変更 |
+| タブを下のペインへドラッグ | **結合**：そのタブのペインが、表示中のタブのドロップした側に入ります |
+| タブを右クリック | タブメニュー（閉じる、左右のタブと結合、移動） |
+| タブバーの空き部分をドラッグ | ウインドウを移動（ダブルクリックで最大化） |
+| タブバー上でホイール | タブを切り替え |
+| 分割線をドラッグ | ペインの大きさを変更 |
+| ペイン内でドラッグ | 文字を選択（ダブルクリックで単語、トリプルクリックで行） |
+| Shift + クリック | 選択を広げる / プログラムがマウスを使っていても選択 |
+| Ctrl+Shift + ドラッグ（macOS では ⌘⌥ + ドラッグも可） | **ペインを移動**：別のペインの横に置くか、タブバーに置くと新しいタブになります。ドラッグ中に別のタブの上を通るとそのタブが表示されるので、タブ間でも移動できます |
+| ペイン内を右クリック | ペインメニュー（コピー、ペースト、すべて選択、分割、新しいタブへ移動、閉じる …） |
+| 中ボタンでクリック | ペースト |
+| ホイール | スクロールバックを表示（全画面のプログラムには矢印キーかマウス報告を送る） |
 
-While dragging, the drop position is previewed as a highlighted rectangle. Dropping near an edge of a pane (left, right, top or bottom) takes that half.
+ドラッグ中は、置く位置が明るい四角形で表示されます。ペインの端（左・右・上・下）の近くに置くと、その側の半分を占めます。
 
-## 4. Keyboard shortcuts
+## 4. キーボードショートカット
 
-| Action | macOS | Linux |
+| 操作 | macOS | Linux |
 | --- | --- | --- |
-| New tab | ⌘T | Ctrl+Shift+T |
-| Close pane | ⌘W | Ctrl+Shift+W |
-| Close tab | ⌘⇧W | Ctrl+Shift+Q |
-| Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab | Ctrl+Tab, Ctrl+PgDn / PgUp |
-| Tab 1–9 | ⌘1 … ⌘9 | Alt+1 … Alt+9 |
-| Split left/right | ⌘D | Ctrl+Shift+D |
-| Split top/bottom | ⌘⇧D | Ctrl+Shift+E |
-| Next / previous pane | ⌘] / ⌘[ | Ctrl+Shift+] / [ |
-| Focus pane in a direction | ⌘⌥ arrows | Ctrl+Shift+arrows |
-| Move pane to a new tab | ⌘⇧T | Ctrl+Shift+N |
-| Merge tab with its neighbour | ⌘⇧M | Ctrl+Shift+M |
-| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
-| Select all | ⌘A | Ctrl+Shift+A |
-| Font bigger / smaller / reset | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
-| Scroll a page | ⇧PgUp / ⇧PgDn | same |
-| Clear scrollback | ⌘K | Ctrl+Shift+K |
-| Full screen | ⌘⌃F | F11 |
-| Preferences | ⌘, | Ctrl+Shift+, or Ctrl+Shift+P |
-| Manual | F1 | F1 |
-| Open the menu | (menu bar) | F10 |
-| Quit | ⌘Q | close the window |
+| 新しいタブ | ⌘T | Ctrl+Shift+T |
+| ペインを閉じる | ⌘W | Ctrl+Shift+W |
+| タブを閉じる | ⌘⇧W | Ctrl+Shift+Q |
+| 次 / 前のタブ | ⌘⇧] / ⌘⇧[、Ctrl+Tab | Ctrl+Tab、Ctrl+PgDn / PgUp |
+| タブ 1–9 | ⌘1 … ⌘9 | Alt+1 … Alt+9 |
+| 左右に分割 | ⌘D | Ctrl+Shift+D |
+| 上下に分割 | ⌘⇧D | Ctrl+Shift+E |
+| 次 / 前のペイン | ⌘] / ⌘[ | Ctrl+Shift+] / [ |
+| 方向でペインを移動 | ⌘⌥ 矢印キー | Ctrl+Shift+矢印キー |
+| ペインを新しいタブへ | ⌘⇧T | Ctrl+Shift+N |
+| 隣のタブと結合 | ⌘⇧M | Ctrl+Shift+M |
+| コピー / ペースト | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V、Ctrl+Insert / Shift+Insert、または「編集」メニュー |
+| すべて選択 | ⌘A | Ctrl+Shift+A |
+| 検索 | ⌘F | Ctrl+Shift+F |
+| 文字を大きく / 小さく / 元に戻す | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| 1 ページずつスクロール | ⇧PgUp / ⇧PgDn | 同じ |
+| スクロールバックを消去 | ⌘K | Ctrl+Shift+K |
+| 全画面 | ⌘⌃F | F11 |
+| 環境設定 | ⌘, | Ctrl+Shift+, または Ctrl+Shift+P |
+| マニュアル | F1 | F1 |
+| メニューを開く | （メニューバー） | F10 |
+| 終了 | ⌘Q | ウインドウを閉じる |
 
-Shortcuts follow key positions (US layout), so they work with any input source, Korean included. Change them with `[[keys]]` in the configuration (chapter 8).
+ショートカットはキーの位置（US 配列）で判定するので、日本語入力中でも使えます。設定ファイルの `[[keys]]` で変更できます（第 8 章）。
 
-## 5. Menus
+## 5. メニュー
 
-- **macOS menu bar**: Lumora (about, preferences, edit/reload configuration, hide, quit) · Shell (new tab, splits, move to new tab, merge, close) · Edit (copy, paste, select all, clear scrollback) · View (font size, full screen) · Window · Help (manual).
-- **≡ menu / right-click menus** look the same on macOS, Linux and the framebuffer. Pick with the mouse, or with ↑↓ and Enter; Esc closes.
+Linux ではタブバーに **メニュー** と **編集** ボタンがあります。フレームバッファモードでは Ctrl+B の次に Y で選択範囲をコピーし、Ctrl+B の次に V で Lumora 内部のクリップボードからペーストします。
 
-## 6. Preferences
+- **macOS メニューバー**：Lumora（情報、環境設定、設定ファイルの編集・再読み込み、隠す、終了）・シェル（新しいタブ、分割、新しいタブへ移動、結合、閉じる）・編集（コピー、ペースト、すべて選択、検索、スクロールバックを消去）・表示（文字サイズ、全画面）・ウインドウ・ヘルプ（マニュアル）。
+- **≡ メニュー / 右クリックメニュー**は macOS、Linux、フレームバッファで同じ見た目です。マウスか ↑↓ と Enter で選び、Esc で閉じます。
+- **マニュアル**：F1 で現在の言語のマニュアルが開きます。L キーで 5 つの言語を切り替えます。
 
-Open with ⌘, (Linux Ctrl+Shift+,) or "Preferences…" in a menu. Changes apply at once; **Save** writes them to the configuration file so they persist.
+## 6. 環境設定
 
-| Item | Values |
+⌘,（Linux は Ctrl+Shift+,）かメニューの「環境設定…」で開きます。変更はすぐに反映され、**保存** を押すと設定ファイルに書き込まれ、次回の起動でも保持されます。
+
+| 項目 | 値 |
 | --- | --- |
-| Color theme | Lumora Dark · Lumora Light · Midnight · Ember · Forest · Paper |
-| Font | Installed monospaced fonts (Korean falls back to D2Coding, Apple SD Gothic Neo, Noto CJK automatically) |
-| Font size · line height · padding | −/＋ |
-| Cursor shape | block · bar · underline |
-| Scrollback lines | 1,000 to 100,000 |
-| Bold text in bright colors | on / off |
-| Copy on select | on / off |
-| Option as Alt (macOS) | left · right · both · none (after restart) |
-| Renderer | auto (GPU, else CPU) · GPU · CPU (after restart) |
-| Window decorations | auto · system title bar · Lumora tab bar (after restart) |
+| 言語 | English · 中文 · 日本語 · Tiếng Việt · 한국어（メニューもすぐに切り替わる） |
+| カラーテーマ | Lumora ダーク · Lumora ライト · ミッドナイト · 残り火 · 森 · 紙 |
+| フォント | Linux ではプロポーショナルを含むインストール済みのすべてのフォント、macOS ではインストール済みの等幅フォント。Linux の一覧は Page Up/Down で速く移動できます。 |
+| 文字サイズ · 行の高さ · 余白 | −/＋。Linux の既定は 12 pt・80×24 で、最初に開くウインドウは画面の 80% 以内に収めます。 |
+| カーソルの形 | ブロック · 縦棒 · 下線 |
+| スクロールバック行数 | 1,000〜100,000 |
+| 太字を明るい色で表示 | オン / オフ |
+| 選択するとコピー | オン / オフ |
+| 合字 | オン / オフ |
+| Option キーを Alt として使用（macOS） | 左 · 右 · 両方 · 使わない（再起動後） |
+| 描画 | 自動（GPU、使えなければ CPU）· GPU · CPU（再起動後） |
+| ウインドウの枠 | 自動 · システムのタイトルバー · Lumora タブバー（再起動後） |
 
-Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration file (opens `$EDITOR` in a new tab), defaults, close, save.
+Orange Pi RV2 では、ボードの PowerVR ドライバのクラッシュを避けるため、自動モードは CPU で描画します。
 
-## 7. Images and vector graphics
+キー：↑↓ 項目の移動、←→ 値の変更、S 保存、Esc 閉じる。下のボタン：設定ファイルを編集（新しいタブで `$EDITOR` が開く）、既定値に戻す、閉じる、保存。
 
-- **Kitty graphics**: tools such as `kitty +kitten icat picture.png` work (PNG, RGB, RGBA, chunked transfer, delete).
-- **iTerm2 inline images**: `imgcat` and other tools using `ESC ] 1337 ; File=inline=1:…`.
-- **Sixel**: `img2sixel`, gnuplot `set term sixelgd`, and more.
-- **Tektronix 4010/4014**: entered with `CSI ? 38 h`, left with `ESC ETX`. Try gnuplot `set term tek40xx`.
-- **ReGIS**: P (position), V (vector), C (circle), T (text), S(E) (erase) and W(I(…)) (color) inside `ESC P p … ESC \`.
+## 7. 画像とベクターグラフィックス
 
-Vector pictures are shown over the pane; when drawing has finished, any key or `clear` dismisses them.
+- **Kitty グラフィックス**：`kitty +kitten icat 画像.png` などのツールがそのまま使えます（PNG、RGB、RGBA、zlib 圧縮 `o=z`、分割転送、削除、アニメーションフレーム）。
+- **iTerm2 インライン画像**：`imgcat` など、`ESC ] 1337 ; File=inline=1:…` を使うツール。
+- **Sixel**：`img2sixel`、gnuplot の `set term sixelgd` など。
+- **Tektronix 4010/4014**：`CSI ? 38 h` で入り、`ESC ETX` で戻ります。gnuplot の `set term tek40xx` で試せます。GIN モード（`ESC SUB`）では十字線が表示され、マウスで動かしてキーを押すと位置を送ります。`ESC ENQ` は現在位置を報告します。
+- **ReGIS**：`ESC P p … ESC \` の中の P（位置）、V（直線）、C（円、円弧 `C(A…)`、曲線 `C(B)` / `C(S)` … `C(E)`）、F(…)（塗りつぶし）、T（文字）、S(E)（消去）、W(I(…))（色）コマンドと、マクロ（`@:X…@;` で定義し `@X` で呼び出す）。
 
-## 8. Configuration file
+ベクター画像はペインの上に重ねて表示され、描き終わったら任意のキーか `clear` で消えます。
 
-Location: `~/.config/lumora/lumora.toml` (under `XDG_CONFIG_HOME` when set). `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default. "Reload configuration" in the menu applies it without restarting.
+## 8. 設定ファイル
+
+場所：`~/.config/lumora/lumora.toml`（`XDG_CONFIG_HOME` があればその下）。`lumora --print-config > ~/.config/lumora/lumora.toml` でコメント付きの既定ファイルを作れます。メニューの「設定ファイルを再読み込み」で再起動せずに反映します。
 
 ```toml
+language = "en"                 # en | zh | ja | vi | ko | auto
 theme = "midnight"              # lumora-dark lumora-light midnight ember forest paper
-font_family = ["JetBrains Mono", "D2Coding"]
+font_family = ["JetBrains Mono", "Noto Sans Mono CJK JP"]
 font_size = 15
 line_height = 1.15
 padding = 6
 cursor_style = "bar"            # block | bar | underline
 scrollback_lines = 20000
 copy_on_select = true
+ligatures = true
 renderer = "auto"               # auto | gpu | cpu
 window_decorations = "auto"     # auto | system | lumora
 macos_option_as_alt = "left"    # none | left | right | both
 shell = "/bin/zsh"
-fb_leader = "ctrl+b"            # framebuffer leader key
-fb_font_size = 0                # framebuffer font size in px, 0 = font_size
-fb_mouse = "/dev/input/mice"    # framebuffer mouse, "" = none
+fb_leader = "ctrl+b"            # フレームバッファモードのプレフィックスキー
+fb_font_size = 0                # フレームバッファの文字サイズ（px）、0 = font_size
+fb_mouse = "/dev/input/mice"    # フレームバッファのマウス、"" = 使わない
 
 [[keys]]
 key = "super+shift+enter"
 action = "split_vertical"
 ```
 
-A `[colors]` table replaces the theme (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split, and a 16-color palette).
+`[colors]` テーブルを書くと、テーマの代わりにその色を使います（foreground、background、cursor、cursor_text、selection_background、selection_foreground、tab_bar、tab_active、tab_inactive_text、split、16 色の palette）。
 
-Action names: new_tab close_pane close_tab next_tab prev_tab tab_1 … tab_9 split_horizontal split_vertical next_pane prev_pane focus_left focus_right focus_up focus_down copy paste select_all font_bigger font_smaller font_reset scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen preferences manual about menu detach_pane merge_tab quit none. Modifiers are super, ctrl, alt and shift.
+アクション名：new_tab close_pane close_tab next_tab prev_tab tab_1 … tab_9 split_horizontal split_vertical next_pane prev_pane focus_left focus_right focus_up focus_down copy paste select_all find font_bigger font_smaller font_reset scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen preferences manual about menu detach_pane merge_tab quit none。修飾キーは super、ctrl、alt、shift です。
 
-## 9. Linux framebuffer mode
+## 9. Linux フレームバッファモード
 
-Run `lumora --fb` on a virtual console (Ctrl+Alt+F3 …) without X11 or Wayland. Everything is drawn as in the window (tab bar, menus, preferences, about, manual) and Lumora draws the mouse pointer itself.
+X11 や Wayland なしで、仮想コンソール（Ctrl+Alt+F3 など）で `lumora --fb` を実行します。画面はウインドウモードと同じように描かれ（タブバー、メニュー、環境設定、情報、マニュアル）、マウスポインタは Lumora 自身が描きます。
 
-- Permissions: `/dev/fb0` needs the `video` group and `/dev/input/mice` the `input` group: `sudo usermod -aG video,input $USER`, then log in again.
-- Mouse: wheel mice (ImPS/2) scroll too. All mouse actions (dragging tabs, merging, resizing splits, menus) work as in the window.
-- Clipboard: a clipboard private to the framebuffer session.
+- 権限：`/dev/fb0` には `video` グループ、`/dev/input/mice` には `input` グループが必要です。`sudo usermod -aG video,input $USER` の後、ログインし直してください。
+- マウス：ホイール付きマウス（ImPS/2）はホイールでスクロールもできます。マウス操作（タブのドラッグ、結合、分割線の調整、メニュー）はすべてウインドウモードと同じです。
+- クリップボード：フレームバッファのセッション内だけで使うクリップボードです。
 
-After the leader key (default Ctrl+B, like tmux):
+プレフィックスキー（既定は Ctrl+B、tmux と同様）の後に：
 
-| Key | Action |
+| キー | 操作 |
 | --- | --- |
-| c | New tab |
-| n · p | Next · previous tab |
-| 1 – 9 | Select tab |
-| % · " | Split left/right · top/bottom |
-| o · arrows | Next pane · focus in a direction |
-| x | Close pane |
-| ! | Move pane to a new tab |
-| & | Merge tab with its neighbour |
-| [ · ] | Scroll a page up · down |
-| + · - · 0 | Font bigger · smaller · reset |
-| , | Preferences |
-| ? | Manual |
-| i | About Lumora |
-| m | Menu |
-| q | Quit |
-| Ctrl+B again | Send Ctrl+B to the program |
+| c | 新しいタブ |
+| n · p | 次 · 前のタブ |
+| 1 – 9 | タブを選ぶ |
+| % · " | 左右 · 上下に分割 |
+| o · 矢印キー | 次のペイン · 方向でペインを移動 |
+| x | ペインを閉じる |
+| ! | ペインを新しいタブへ |
+| & | 隣のタブと結合 |
+| [ · ] | 1 ページ上 · 下へスクロール |
+| + · - · 0 | 文字を大きく · 小さく · 元に戻す |
+| , | 環境設定 |
+| ? | マニュアル |
+| i | Lumora について |
+| m | メニュー |
+| y · v | コピー · ペースト |
+| q | 終了 |
+| もう一度 Ctrl+B | Ctrl+B をプログラムへ送る |
 
-## 10. Troubleshooting
+## 10. トラブルシューティング
 
-- **Blank or broken window**: try `lumora --renderer cpu`. Without a GPU Lumora switches to the CPU renderer by itself.
-- **Korean (or other CJK) text shows boxes**: install D2Coding, Noto Sans CJK or Nanum fonts.
-- **No mouse in the framebuffer**: check the `input` group and the `fb_mouse` path.
-- **Configuration errors** are printed with the line at start-up and defaults are used. Saving keeps the previous file as `lumora.toml.bak`.
-- **Logs**: `RUST_LOG=info lumora` shows the renderer and GPU in use.
+- **画面が出ない、または崩れる**：`lumora --renderer cpu` を試してください。GPU がなければ Lumora は自動で CPU 描画に切り替えます。
+- **日本語・中国語・韓国語が四角で表示される**：Noto Sans CJK などの CJK フォントをインストールしてください（Ubuntu：`fonts-noto-cjk`）。
+- **絵文字が四角で表示される**：カラー絵文字フォントをインストールしてください（Ubuntu：`fonts-noto-color-emoji`）。
+- **フレームバッファでマウスが動かない**：`input` グループの権限と `fb_mouse` のパスを確認してください。
+- **設定ファイルのエラー**：起動時に誤りのある行が表示され、既定値で起動します。保存時には以前のファイルが `lumora.toml.bak` として残ります。
+- **ログ**：`RUST_LOG=info lumora` で、使用中の描画方式と GPU が表示されます。
 
-## 11. About
+## 11. 情報
 
-Lumora is MIT licensed. Libraries and their licenses are listed in THIRD-PARTY-NOTICES and under "About Lumora" in the menu.
+Lumora は MIT ライセンスです。使用しているライブラリとそのライセンスは THIRD-PARTY-NOTICES と、メニューの「Lumora について」で確認できます。

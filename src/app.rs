@@ -859,8 +859,6 @@ impl Core {
         v.extend([
             self.item("Close Pane", Action::ClosePane),
             MenuItem::sep(),
-            self.item("Clear Scrollback", Action::ClearScrollback),
-            MenuItem::sep(),
             self.item("Preferences…", Action::Preferences),
             self.item("Manual", Action::Manual),
         ]);

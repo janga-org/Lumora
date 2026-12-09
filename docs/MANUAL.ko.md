@@ -1,13 +1,14 @@
-[English](MANUAL.md) · [한국어](MANUAL.ko.md)
+[English](MANUAL.md) · [中文](MANUAL.zh.md) · [日本語](MANUAL.ja.md) · [Tiếng Việt](MANUAL.vi.md) · [한국어](MANUAL.ko.md)
 
 # Lumora 매뉴얼
 
-Lumora 는 macOS 와 Linux(x86_64 · arm64 · riscv64)에서 쓰는 GPU 가속 터미널입니다. 탭과 화면 분할, 마우스로 하는 탭 합치기·나누기, 터미널 안 그림(Kitty · iTerm2 · Sixel), Tektronix 4010/4014 와 ReGIS 벡터 그래픽, 그리고 X11·Wayland 없이 돌아가는 리눅스 프레임버퍼 모드를 지원합니다.
+Lumora 는 macOS 와 Linux(x86_64 · arm64 · riscv64)에서 쓰는 GPU 가속 터미널입니다. 탭과 화면 분할, 마우스로 하는 탭 합치기·나누기, 터미널 안 그림(Kitty · iTerm2 · Sixel), Tektronix 4010/4014 와 ReGIS 벡터 그래픽, 그리고 X11·Wayland 없이 돌아가는 리눅스 프레임버퍼 모드를 지원합니다. 메뉴, 환경설정, 이 매뉴얼은 영어·중국어·일본어·베트남어·한국어로 볼 수 있습니다.
 
 ## 1. 시작하기
 
 - 맥: `Lumora.app` 을 응용 프로그램 폴더로 옮긴 뒤 실행합니다.
-- 리눅스: 내려받은 `lumora-linux-<아키텍처>` 를 `PATH` 에 있는 폴더에 `lumora` 로 복사하고 실행합니다.
+- 우분투: `sudo apt install ./lumora_<버전>_ubuntu24.04_<아키텍처>.deb` (amd64 · arm64 · riscv64).
+- 다른 리눅스: 내려받은 `lumora-linux-<아키텍처>` 를 `PATH` 에 있는 폴더에 `lumora` 로 복사하고 실행합니다.
 - 처음 실행하면 로그인 셸이 뜹니다. 다른 프로그램은 `lumora -e htop` 처럼 실행합니다.
 
 | 명령 | 뜻 |
@@ -27,6 +28,10 @@ Lumora 는 macOS 와 Linux(x86_64 · arm64 · riscv64)에서 쓰는 GPU 가속 �
 - **＋ 단추**: 새 탭을 엽니다.
 - **≡ 단추**: Lumora 메뉴를 엽니다 (새 탭, 분할, 합치기, 글자 크기, 환경설정, 매뉴얼, 정보, 끝내기).
 - **분할선**: 분할된 창 사이의 선입니다. 마우스를 올리면 밝게 표시되고 끌어서 크기를 바꿉니다.
+- **찾기** (⌘F, 리눅스 Ctrl+Shift+F): 창 오른쪽 위에 상자가 나오고 스크롤백 전체를 대소문자 구분 없이 찾습니다. Enter 나 ↓ 는 다음, Shift+Enter 나 ↑ 는 이전 결과로 가고 Esc 로 닫습니다. 찾은 곳은 모두 밝게 표시됩니다.
+- **링크**: 글자 속 웹 주소와 프로그램이 보낸 링크(OSC 8)에 밑줄이 그어집니다. ⌘(리눅스 Ctrl)를 누른 채 누르면 열리고, 오른쪽 버튼 메뉴에 "링크 열기"·"링크 복사"가 나옵니다. http, https, file, ftp, mailto 링크만 엽니다.
+- **알림**: 프로그램이 OSC 9 나 OSC 777 로 데스크톱 알림을 띄울 수 있습니다 (1초에 한 번까지, 리눅스는 `notify-send` 사용).
+- **글자**: 컬러 이모지, 결합 부호(베트남어 성조 등), 한글 자모가 한 칸 안에 조합됩니다. 합자가 있는 글꼴이면 "합자" 를 켰을 때 `->`, `!=` 같은 기호가 이어 그려집니다.
 
 ## 3. 마우스
 
@@ -66,6 +71,7 @@ Lumora 는 macOS 와 Linux(x86_64 · arm64 · riscv64)에서 쓰는 GPU 가속 �
 | 이 탭을 옆 탭과 합치기 | ⌘⇧M | Ctrl+Shift+M |
 | 복사 · 붙여넣기 | ⌘C · ⌘V | Ctrl+Shift+C · Ctrl+Shift+V, Ctrl+Insert · Shift+Insert, 또는 편집 메뉴 |
 | 모두 선택 | ⌘A | Ctrl+Shift+A |
+| 찾기 | ⌘F | Ctrl+Shift+F |
 | 글자 크게 · 작게 · 원래대로 | ⌘= · ⌘- · ⌘0 | Ctrl+= · Ctrl+- · Ctrl+0 |
 | 한 쪽씩 스크롤 | ⇧PgUp · ⇧PgDn | 같음 |
 | 스크롤백 지우기 | ⌘K | Ctrl+Shift+K |
@@ -81,8 +87,9 @@ Lumora 는 macOS 와 Linux(x86_64 · arm64 · riscv64)에서 쓰는 GPU 가속 �
 
 Linux 탭 막대에 **메뉴**와 **편집** 단추가 있습니다. 프레임버퍼에서는 Ctrl+B 다음 Y로 선택한 텍스트를 복사하고, Ctrl+B 다음 V로 Lumora 내부 클립보드에서 붙여넣습니다.
 
-- **맥 메뉴 막대**: Lumora(정보, 환경설정, 설정 파일 편집·다시 읽기, 가리기, 끝내기) · 셸(새 탭, 분할, 분리, 합치기, 닫기) · 편집(복사, 붙여넣기, 모두 선택, 스크롤백 지우기) · 보기(글자 크기, 전체 화면) · 윈도우 · 도움말(매뉴얼).
+- **맥 메뉴 막대**: Lumora(정보, 환경설정, 설정 파일 편집·다시 읽기, 가리기, 끝내기) · 셸(새 탭, 분할, 분리, 합치기, 닫기) · 편집(복사, 붙여넣기, 모두 선택, 찾기, 스크롤백 지우기) · 보기(글자 크기, 전체 화면) · 윈도우 · 도움말(매뉴얼).
 - **≡ 메뉴 / 오른쪽 버튼 메뉴**: 맥과 리눅스, 프레임버퍼 모두 같은 모양입니다. 마우스로 고르거나 ↑↓ 와 Enter 로 고르고 Esc 로 닫습니다.
+- **매뉴얼**: F1 을 누르면 지금 언어로 이 매뉴얼이 열리고, L 키로 다섯 언어를 돌아가며 봅니다.
 
 ## 6. 환경설정 창
 
@@ -90,6 +97,7 @@ Linux 탭 막대에 **메뉴**와 **편집** 단추가 있습니다. 프레임�
 
 | 항목 | 내용 |
 | --- | --- |
+| 언어 | English · 中文 · 日本語 · Tiếng Việt · 한국어 (메뉴도 바로 바뀜) |
 | 색 테마 | Lumora 어둠 · Lumora 밝음 · 한밤 · 잉걸 · 숲 · 종이 |
 | 글꼴 | Linux에서는 설치된 비고정폭 글꼴도 선택할 수 있고, Page Up/Down으로 목록을 건너뜁니다. macOS에서는 설치된 고정폭 글꼴을 선택합니다. |
 | 글자 크기 · 줄 간격 · 안쪽 여백 | −/＋로 조절합니다. Linux 기본값은 12 pt와 80×24 격자이며, 처음 열리는 창은 화면 가로·세로의 80% 이내로 제한됩니다. |
@@ -97,6 +105,7 @@ Linux 탭 막대에 **메뉴**와 **편집** 단추가 있습니다. 프레임�
 | 스크롤백 줄 수 | 1천 ~ 10만 줄 |
 | 굵은 글자를 밝은 색으로 | 켜짐/꺼짐 |
 | 선택하면 바로 복사 | 켜짐/꺼짐 |
+| 합자(리거처) | 켜짐/꺼짐 |
 | Option 키를 Alt 로 (맥) | 왼쪽 · 오른쪽 · 양쪽 · 쓰지 않음 (다시 시작 후 적용) |
 | 그리기 방식 | 자동(GPU, 안 되면 CPU) · GPU · CPU (다시 시작 후 적용) |
 | 창 테두리 | 자동 · 시스템 제목 표시줄 · Lumora 탭 막대 (다시 시작 후 적용) |
@@ -107,11 +116,11 @@ Orange Pi RV2에서 자동 모드는 PowerVR 드라이버 초기화 오류를 �
 
 ## 7. 그림과 벡터 그래픽
 
-- **Kitty 그래픽**: `kitty +kitten icat 그림.png` 같은 도구가 그대로 동작합니다 (PNG, RGB, RGBA, 여러 조각 전송, 지우기).
+- **Kitty 그래픽**: `kitty +kitten icat 그림.png` 같은 도구가 그대로 동작합니다 (PNG, RGB, RGBA, zlib 압축 `o=z`, 여러 조각 전송, 지우기, 애니메이션).
 - **iTerm2 인라인 그림**: `imgcat` 처럼 `ESC ] 1337 ; File=inline=1:…` 를 쓰는 도구.
 - **Sixel**: `img2sixel`, `gnuplot set term sixelgd` 등.
-- **Tektronix 4010/4014**: `CSI ? 38 h` 로 들어가고 `ESC ETX` 로 돌아옵니다. gnuplot 의 `set term tek40xx` 로 시험할 수 있습니다.
-- **ReGIS**: `ESC P p … ESC \` 안의 P(위치) · V(선) · C(원) · T(글자) · S(E)(지우기) · W(I(…))(색) 명령.
+- **Tektronix 4010/4014**: `CSI ? 38 h` 로 들어가고 `ESC ETX` 로 돌아옵니다. gnuplot 의 `set term tek40xx` 로 시험할 수 있습니다. GIN 모드(`ESC SUB`)에서는 십자선이 나오고, 마우스로 옮긴 뒤 키를 누르면 위치를 보냅니다. `ESC ENQ` 는 현재 위치를 알려 줍니다.
+- **ReGIS**: `ESC P p … ESC \` 안의 P(위치) · V(선) · C(원, 호 `C(A…)`, 곡선 `C(B)`·`C(S)` … `C(E)`) · F(…)(채우기) · T(글자) · S(E)(지우기) · W(I(…))(색) 명령과 매크로(`@:X…@;` 로 정의, `@X` 로 사용).
 
 벡터 그림은 창 위에 겹쳐 보이고, 다 그리면 아무 키나 누르거나 `clear` 로 사라집니다.
 
@@ -120,6 +129,7 @@ Orange Pi RV2에서 자동 모드는 PowerVR 드라이버 초기화 오류를 �
 위치: `~/.config/lumora/lumora.toml` (`XDG_CONFIG_HOME` 이 있으면 그 아래). `lumora --print-config > ~/.config/lumora/lumora.toml` 로 설명이 달린 기본 파일을 만들 수 있습니다. 메뉴의 "설정 파일 다시 읽기" 로 다시 시작하지 않고 반영합니다.
 
 ```toml
+language = "en"                 # en | zh | ja | vi | ko | auto
 theme = "midnight"              # lumora-dark lumora-light midnight ember forest paper
 font_family = ["JetBrains Mono", "D2Coding"]
 font_size = 15
@@ -128,6 +138,7 @@ padding = 6
 cursor_style = "bar"            # block | bar | underline
 scrollback_lines = 20000
 copy_on_select = true
+ligatures = true
 renderer = "auto"               # auto | gpu | cpu
 window_decorations = "auto"     # auto | system | lumora
 macos_option_as_alt = "left"    # none | left | right | both
@@ -143,7 +154,7 @@ action = "split_vertical"
 
 `[colors]` 표를 넣으면 테마 대신 그 색을 씁니다 (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split, palette 16색).
 
-단축키 동작 이름: new_tab close_pane close_tab next_tab prev_tab tab_1 … tab_9 split_horizontal split_vertical next_pane prev_pane focus_left focus_right focus_up focus_down copy paste select_all font_bigger font_smaller font_reset scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen preferences manual about menu detach_pane merge_tab quit none. 수식키는 super ctrl alt shift 입니다.
+단축키 동작 이름: new_tab close_pane close_tab next_tab prev_tab tab_1 … tab_9 split_horizontal split_vertical next_pane prev_pane focus_left focus_right focus_up focus_down copy paste select_all find font_bigger font_smaller font_reset scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen preferences manual about menu detach_pane merge_tab quit none. 수식키는 super ctrl alt shift 입니다.
 
 ## 9. 리눅스 프레임버퍼 모드
 
@@ -171,13 +182,15 @@ X11 이나 Wayland 없이 가상 콘솔(Ctrl+Alt+F3 등)에서 `lumora --fb` 로
 | ? | 매뉴얼 |
 | i | Lumora 정보 |
 | m | 메뉴 |
+| y · v | 복사 · 붙여넣기 |
 | q | 끝내기 |
 | Ctrl+B 한 번 더 | Ctrl+B 자체를 프로그램에 보냄 |
 
 ## 10. 문제 해결
 
 - **화면이 안 뜨거나 깨짐**: `lumora --renderer cpu` 로 CPU 그리기를 써 보세요. GPU 가 없으면 자동으로 CPU 로 바뀝니다.
-- **한글이 네모로 보임**: D2Coding, Noto Sans CJK KR, Nanum 글꼴 중 하나를 설치하세요.
+- **한글이 네모로 보임**: D2Coding, Noto Sans CJK KR, Nanum 글꼴 중 하나를 설치하세요 (우분투: `fonts-noto-cjk`).
+- **이모지가 네모로 보임**: 컬러 이모지 글꼴을 설치하세요 (우분투: `fonts-noto-color-emoji`).
 - **프레임버퍼에서 마우스가 안 됨**: `input` 그룹 권한을 확인하고, 설정의 `fb_mouse` 경로를 확인하세요.
 - **설정 파일 오류**: 실행할 때 터미널에 어느 줄이 틀렸는지 나오고 기본값으로 실행됩니다. 저장할 때 이전 파일은 `lumora.toml.bak` 로 남습니다.
 - **로그 보기**: `RUST_LOG=info lumora` 로 실행하면 어떤 그리기 방식과 GPU 를 쓰는지 나옵니다.

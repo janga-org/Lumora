@@ -1047,8 +1047,22 @@ fn wrap(segs: Vec<(String, bool)>, width: i32, start: i32, indent: i32, style: S
     for (s, em) in segs {
         let mut w = String::new();
         for c in s.chars() {
+            // Hangul words are separated by spaces like English; Chinese and Japanese are not.
+            let wide = ui_units(c) > 10 && !matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}');
+            // Chinese and Japanese text has no spaces: a line may break before and after any wide character,
+            // but closing punctuation stays with the character before it.
+            let closing = "。、，．）」』】〉》！？：；ー".contains(c);
+            if closing && w.is_empty() {
+                if let Some(last) = words.last_mut().filter(|l| l.1 == em && !l.0.ends_with(' ')) {
+                    last.0.push(c);
+                    continue;
+                }
+            }
+            if wide && !w.is_empty() && !closing && !w.ends_with(|p: char| "（「『【〈《".contains(p)) {
+                words.push((std::mem::take(&mut w), em));
+            }
             w.push(c);
-            if c == ' ' {
+            if c == ' ' || (wide && !"（「『【〈《".contains(c)) {
                 words.push((std::mem::take(&mut w), em));
             }
         }
