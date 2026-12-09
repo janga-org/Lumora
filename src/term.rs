@@ -1915,8 +1915,14 @@ impl Terminal {
     fn place_image(&mut self, img: Arc<ImageData>, cols: Option<usize>, rows: Option<usize>, mode: ImageCursor, kitty_id: Option<u32>) {
         let cw = self.cell_w.max(1) as usize;
         let ch = self.cell_h.max(1) as usize;
-        let cols = cols.unwrap_or((img.w as usize).div_ceil(cw)).max(1);
-        let rows = rows.unwrap_or((img.h as usize).div_ceil(ch)).max(1);
+        // Only one side given: the other keeps the image's aspect ratio.
+        let (iw, ih) = (img.w.max(1) as usize, img.h.max(1) as usize);
+        let (cols, rows) = match (cols, rows) {
+            (Some(c), Option::None) => (c, (c * cw * ih).div_ceil(iw * ch)),
+            (Option::None, Some(r)) => ((r * ch * iw).div_ceil(ih * cw), r),
+            (c, r) => (c.unwrap_or(iw.div_ceil(cw)), r.unwrap_or(ih.div_ceil(ch))),
+        };
+        let (cols, rows) = (cols.clamp(1, 10_000), rows.clamp(1, 10_000));
         if self.pending_wrap {
             self.pending_wrap = false;
             self.cx = 0;
@@ -2158,6 +2164,21 @@ mod tests {
         // stop
         t.feed(b"\x1b_Ga=a,i=7,s=1\x1b\\");
         assert_eq!(t.tick(later + std::time::Duration::from_secs(1)), (false, None));
+    }
+
+    #[test]
+    fn image_size_keeps_aspect() {
+        let b64 = |v: &[u8]| base64::engine::general_purpose::STANDARD.encode(v);
+        let mut t = Terminal::new(40, 30, 10);
+        t.cell_w = 10;
+        t.cell_h = 20;
+        let px = vec![255u8; 100 * 100 * 4];
+        // 100x100 image, 4 columns (40 px) wide -> 2 rows (40 px) high
+        t.feed(format!("\x1b_Ga=T,f=32,s=100,v=100,c=4;{}\x1b\\", b64(&px)).as_bytes());
+        assert_eq!((t.placements[0].cols, t.placements[0].rows), (4, 2));
+        // 3 rows (60 px) high -> 6 columns
+        t.feed(format!("\x1b_Ga=T,f=32,s=100,v=100,r=3;{}\x1b\\", b64(&px)).as_bytes());
+        assert_eq!((t.placements[1].cols, t.placements[1].rows), (6, 3));
     }
 
     #[test]
