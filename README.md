@@ -8,6 +8,8 @@ A GPU-accelerated terminal for macOS and Linux (x86_64, arm64, riscv64), written
 
 Menus, preferences and the manual come in English, Chinese, Japanese, Vietnamese and Korean (English by default). See the manual ([English](docs/MANUAL.md) · [中文](docs/MANUAL.zh.md) · [日本語](docs/MANUAL.ja.md) · [Tiếng Việt](docs/MANUAL.vi.md) · [한국어](docs/MANUAL.ko.md)); inside the app press F1 (or choose "Manual" in the menu).
 
+<p align="center"><img src="docs/screenshots/main.png" width="900" alt="Split panes with true color, an inline image (Kitty protocol) and ReGIS vector graphics"></p>
+
 ## Features
 
 | Feature | Details |
@@ -26,6 +28,12 @@ Menus, preferences and the manual come in English, Chinese, Japanese, Vietnamese
 | Vector graphics | Tektronix 4010/4014 (enter with `CSI ?38h`, leave with `ESC ETX`), ReGIS (`DCS p … ST`, P·V·C·T·S(E)·W(I) commands, fill, curves, arcs and macros), Tektronix GIN crosshair input |
 | Linux framebuffer | Draws straight to `/dev/fb0` without X11 or Wayland (`lumora --fb`), with mouse (and wheel), menus and preferences as in the window |
 | Same UI on macOS and Linux | Lumora draws its own tab bar and menus, so both look the same. On Linux `window_decorations = "lumora"` gives a borderless window |
+
+## Screenshots
+
+| Preferences | Keyboard shortcuts (Preferences → Change…) |
+| --- | --- |
+| <img src="docs/screenshots/preferences.png" alt="Preferences"> | <img src="docs/screenshots/shortcuts.png" alt="Keyboard shortcuts (Preferences → Change…)"> |
 
 ## Building
 

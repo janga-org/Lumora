@@ -8,6 +8,8 @@
 
 메뉴, 환경설정, 매뉴얼은 영어·중국어·일본어·베트남어·한국어로 볼 수 있습니다(기본은 영어). 자세한 사용법은 매뉴얼([English](docs/MANUAL.md) · [中文](docs/MANUAL.zh.md) · [日本語](docs/MANUAL.ja.md) · [Tiếng Việt](docs/MANUAL.vi.md) · [한국어](docs/MANUAL.ko.md))에 있고, 앱 안에서도 F1 (또는 메뉴의 "매뉴얼") 로 볼 수 있습니다.
 
+<p align="center"><img src="docs/screenshots/main.ko.png" width="900" alt="화면 분할, 트루컬러, 터미널 안 그림(Kitty 프로토콜), ReGIS 벡터 그래픽"></p>
+
 ## 주요 기능
 
 | 기능 | 내용 |
@@ -26,6 +28,12 @@
 | 벡터 그래픽 | Tektronix 4010/4014 (`CSI ?38h` 로 진입, `ESC ETX` 로 복귀), ReGIS (`DCS p … ST`, P·V·C·T·S(E)·W(I) 명령, 채우기·곡선·호·매크로), Tektronix GIN 십자선 입력 |
 | 리눅스 프레임버퍼 | X11 · Wayland 없이 `/dev/fb0` 에 직접 그리기 (`lumora --fb`). 마우스(휠 포함), 메뉴, 환경설정까지 창 모드와 같음 |
 | 맥·리눅스 같은 화면 | 탭 막대와 메뉴를 Lumora 가 직접 그려 두 운영체제에서 같은 모양. 리눅스는 `window_decorations = "lumora"` 로 테두리 없는 창도 가능 |
+
+## 스크린샷
+
+| 환경설정 | 단축키 (환경설정 → 바꾸기…) |
+| --- | --- |
+| <img src="docs/screenshots/preferences.ko.png" alt="환경설정"> | <img src="docs/screenshots/shortcuts.ko.png" alt="단축키 (환경설정 → 바꾸기…)"> |
 
 ## 빌드
 

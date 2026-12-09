@@ -8,6 +8,8 @@ Lumora là trình giả lập terminal tăng tốc bằng GPU, viết bằng Rus
 
 Menu, tùy chỉnh và hướng dẫn có bằng tiếng Anh, tiếng Trung, tiếng Nhật, tiếng Việt và tiếng Hàn (mặc định là tiếng Anh). Cách dùng chi tiết có trong hướng dẫn ([English](docs/MANUAL.md) · [中文](docs/MANUAL.zh.md) · [日本語](docs/MANUAL.ja.md) · [Tiếng Việt](docs/MANUAL.vi.md) · [한국어](docs/MANUAL.ko.md)); trong ứng dụng, nhấn F1 (hoặc chọn "Hướng dẫn" trong menu) để xem.
 
+<p align="center"><img src="docs/screenshots/main.png" width="900" alt="Chia khung với màu thật, hình ảnh trong terminal (giao thức Kitty) và đồ họa vector ReGIS"></p>
+
 ## Tính năng
 
 | Tính năng | Chi tiết |
@@ -26,6 +28,12 @@ Menu, tùy chỉnh và hướng dẫn có bằng tiếng Anh, tiếng Trung, ti�
 | Đồ họa vector | Tektronix 4010/4014 (vào bằng `CSI ?38h`, ra bằng `ESC ETX`), ReGIS (`DCS p … ST`, các lệnh P·V·C·T·S(E)·W(I), tô màu, đường cong, cung tròn và macro), nhập con trỏ chữ thập Tektronix GIN |
 | Framebuffer Linux | Vẽ thẳng lên `/dev/fb0` không cần X11 hay Wayland (`lumora --fb`), có chuột (kể cả con lăn), menu và tùy chỉnh như ở chế độ cửa sổ |
 | Giao diện giống nhau trên macOS và Linux | Lumora tự vẽ thanh thẻ và menu nên hai bên trông giống nhau. Trên Linux, `window_decorations = "lumora"` cho cửa sổ không viền |
+
+## Ảnh chụp màn hình
+
+| Tùy chỉnh | Phím tắt (Tùy chỉnh → Thay đổi…) |
+| --- | --- |
+| <img src="docs/screenshots/preferences.png" alt="Tùy chỉnh"> | <img src="docs/screenshots/shortcuts.png" alt="Phím tắt (Tùy chỉnh → Thay đổi…)"> |
 
 ## Biên dịch
 

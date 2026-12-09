@@ -8,6 +8,8 @@ Lumora 是一款用 Rust 编写、运行于 macOS 和 Linux（x86_64、arm64、r
 
 菜单、偏好设置和手册提供英文、中文、日文、越南文和韩文（默认英文）。详细用法见手册（[English](docs/MANUAL.md) · [中文](docs/MANUAL.zh.md) · [日本語](docs/MANUAL.ja.md) · [Tiếng Việt](docs/MANUAL.vi.md) · [한국어](docs/MANUAL.ko.md)）；在应用中按 F1（或选择菜单中的“使用手册”）也可以查看。
 
+<p align="center"><img src="docs/screenshots/main.png" width="900" alt="分屏中的真彩色、终端内图片（Kitty 协议）和 ReGIS 矢量图形"></p>
+
 ## 功能
 
 | 功能 | 说明 |
@@ -26,6 +28,12 @@ Lumora 是一款用 Rust 编写、运行于 macOS 和 Linux（x86_64、arm64、r
 | 矢量图形 | Tektronix 4010/4014（用 `CSI ?38h` 进入，用 `ESC ETX` 退出），ReGIS（`DCS p … ST`，P·V·C·T·S(E)·W(I) 命令、填充、曲线、圆弧和宏），Tektronix GIN 十字光标输入 |
 | Linux 帧缓冲 | 不需要 X11 或 Wayland，直接绘制到 `/dev/fb0`（`lumora --fb`），鼠标（含滚轮）、菜单和偏好设置与窗口模式相同 |
 | macOS 与 Linux 界面一致 | Lumora 自己绘制标签栏和菜单，因此两者外观相同。在 Linux 上 `window_decorations = "lumora"` 可得到无边框窗口 |
+
+## 截图
+
+| 偏好设置 | 键盘快捷键（偏好设置 → 修改…） |
+| --- | --- |
+| <img src="docs/screenshots/preferences.png" alt="偏好设置"> | <img src="docs/screenshots/shortcuts.png" alt="键盘快捷键（偏好设置 → 修改…）"> |
 
 ## 构建
 

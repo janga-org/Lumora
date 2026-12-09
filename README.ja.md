@@ -8,6 +8,8 @@ Lumora は Rust で書かれた、macOS と Linux（x86_64・arm64・riscv64）�
 
 メニュー、環境設定、マニュアルは英語・中国語・日本語・ベトナム語・韓国語で表示できます（既定は英語）。詳しい使い方はマニュアル（[English](docs/MANUAL.md) · [中文](docs/MANUAL.zh.md) · [日本語](docs/MANUAL.ja.md) · [Tiếng Việt](docs/MANUAL.vi.md) · [한국어](docs/MANUAL.ko.md)）にあり、アプリの中でも F1（またはメニューの「マニュアル」）で開けます。
 
+<p align="center"><img src="docs/screenshots/main.png" width="900" alt="分割した画面でのトゥルーカラー、ターミナル内の画像（Kitty プロトコル）、ReGIS ベクターグラフィックス"></p>
+
 ## 機能
 
 | 機能 | 内容 |
@@ -26,6 +28,12 @@ Lumora は Rust で書かれた、macOS と Linux（x86_64・arm64・riscv64）�
 | ベクターグラフィックス | Tektronix 4010/4014（`CSI ?38h` で開始、`ESC ETX` で終了）、ReGIS（`DCS p … ST`、P·V·C·T·S(E)·W(I) コマンド、塗りつぶし、曲線、円弧、マクロ）、Tektronix GIN の十字カーソル入力 |
 | Linux フレームバッファ | X11 や Wayland なしで `/dev/fb0` に直接描画（`lumora --fb`）。マウス（ホイールを含む）、メニュー、環境設定はウインドウ版と同じ |
 | macOS と Linux で同じ画面 | Lumora がタブバーとメニューを自分で描くので、どちらも同じ見た目です。Linux では `window_decorations = "lumora"` で枠のないウインドウになります |
+
+## スクリーンショット
+
+| 環境設定 | キーボードショートカット（環境設定 → 変更…） |
+| --- | --- |
+| <img src="docs/screenshots/preferences.png" alt="環境設定"> | <img src="docs/screenshots/shortcuts.png" alt="キーボードショートカット（環境設定 → 変更…）"> |
 
 ## ビルド
 
