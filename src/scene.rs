@@ -1,0 +1,395 @@
+//! Turns multiplexer state into a renderer-independent list of draw
+//! commands, shared by the GPU, CPU and framebuffer back ends.
+
+use std::sync::Arc;
+
+use unicode_width::UnicodeWidthChar;
+
+use crate::config::{parse_hex, Config};
+use crate::font::GlyphKey;
+use crate::graphics::ImageData;
+use crate::mux::{Mux, Rect};
+use crate::term::{attr, Color, CursorShape};
+
+pub type Rgba = [u8; 4];
+
+pub struct Quad {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub color: Rgba,
+    pub radius: f32,
+}
+
+pub struct GlyphDraw {
+    pub x: i32,
+    pub y: i32,
+    pub key: GlyphKey,
+    pub color: Rgba,
+}
+
+pub struct ImageDraw {
+    pub img: Arc<ImageData>,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub clip: Rect,
+}
+
+pub struct Frame {
+    pub clear: Rgba,
+    pub under: Vec<Quad>,
+    pub images: Vec<ImageDraw>,
+    pub glyphs: Vec<GlyphDraw>,
+    pub over: Vec<Quad>,
+}
+
+#[derive(Clone)]
+pub struct Palette {
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+    pub cursor: [u8; 3],
+    pub cursor_text: [u8; 3],
+    pub sel_bg: [u8; 3],
+    pub sel_fg: [u8; 3],
+    pub tab_bar: [u8; 3],
+    pub tab_active: [u8; 3],
+    pub tab_inactive_text: [u8; 3],
+    pub split: [u8; 3],
+    pub ansi: [[u8; 3]; 256],
+    pub bold_is_bright: bool,
+    pub cursor_shape: Option<CursorShape>,
+}
+
+impl Palette {
+    pub fn from_config(c: &Config) -> Palette {
+        let d = crate::config::Colors::default();
+        let col = |s: &str, def: &str| parse_hex(s).or_else(|| parse_hex(def)).unwrap_or([0, 0, 0]);
+        let mut ansi = [[0u8; 3]; 256];
+        for i in 0..16 {
+            let user = c.colors.palette.get(i).map(|s| s.as_str()).unwrap_or("");
+            ansi[i] = col(user, &d.palette[i]);
+        }
+        let steps = [0u8, 95, 135, 175, 215, 255];
+        for i in 0..216 {
+            ansi[16 + i] = [steps[i / 36], steps[(i / 6) % 6], steps[i % 6]];
+        }
+        for i in 0..24 {
+            let v = 8 + i as u8 * 10;
+            ansi[232 + i] = [v, v, v];
+        }
+        let cc = &c.colors;
+        Palette {
+            fg: col(&cc.foreground, &d.foreground),
+            bg: col(&cc.background, &d.background),
+            cursor: col(&cc.cursor, &d.cursor),
+            cursor_text: col(&cc.cursor_text, &d.cursor_text),
+            sel_bg: col(&cc.selection_background, &d.selection_background),
+            sel_fg: col(&cc.selection_foreground, &d.selection_foreground),
+            tab_bar: col(&cc.tab_bar, &d.tab_bar),
+            tab_active: col(&cc.tab_active, &d.tab_active),
+            tab_inactive_text: col(&cc.tab_inactive_text, &d.tab_inactive_text),
+            split: col(&cc.split, &d.split),
+            ansi,
+            bold_is_bright: c.bold_is_bright,
+            cursor_shape: match c.cursor_style.as_str() {
+                "underline" => Some(CursorShape::Underline),
+                "bar" | "beam" => Some(CursorShape::Bar),
+                "block" => None,
+                _ => None,
+            },
+        }
+    }
+
+    fn resolve(&self, c: Color, default: [u8; 3], bold: bool) -> [u8; 3] {
+        match c {
+            Color::Default => default,
+            Color::Idx(n) if bold && self.bold_is_bright && n < 8 => self.ansi[n as usize + 8],
+            Color::Idx(n) => self.ansi[n as usize],
+            Color::Rgb(r, g, b) => [r, g, b],
+        }
+    }
+}
+
+fn rgba(c: [u8; 3]) -> Rgba {
+    [c[0], c[1], c[2], 255]
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let f = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
+pub struct SceneInput<'a> {
+    pub mux: &'a Mux,
+    pub pal: &'a Palette,
+    pub window_focused: bool,
+    pub preedit: &'a str,
+    /// Device scale factor (for rounded corners etc.).
+    pub scale: f32,
+}
+
+pub fn build(inp: &SceneInput) -> Frame {
+    let mux = inp.mux;
+    let pal = inp.pal;
+    let m = mux.metrics;
+    let (cw, ch) = (m.cell_w, m.cell_h);
+    let mut f = Frame { clear: rgba(pal.bg), under: Vec::new(), images: Vec::new(), glyphs: Vec::new(), over: Vec::new() };
+
+    // ---- tab bar ---------------------------------------------------------
+    if let Some(bar) = mux.layout.tab_bar {
+        f.under.push(Quad { x: bar.x, y: bar.y, w: bar.w, h: bar.h, color: rgba(pal.tab_bar), radius: 0.0 });
+        let inset = (3.0 * inp.scale).round() as i32;
+        for (r, i) in &mux.layout.tabs {
+            let active = *i == mux.active_tab;
+            let tab = &mux.tabs[*i];
+            let title = mux.panes.get(&tab.active).map(|p| p.title()).unwrap_or_default();
+            let pill = Rect { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2, h: r.h - inset * 2 };
+            if active {
+                f.under.push(Quad { x: pill.x, y: pill.y, w: pill.w, h: pill.h, color: rgba(pal.tab_active), radius: 6.0 * inp.scale });
+                f.over.push(Quad { x: pill.x + pill.w / 4, y: pill.y + pill.h - (2.0 * inp.scale) as i32, w: pill.w / 2, h: (2.0 * inp.scale).max(1.0) as i32, color: rgba(pal.cursor), radius: 1.0 * inp.scale });
+            }
+            let color = if active { pal.fg } else { pal.tab_inactive_text };
+            let label = format!("{}  {}", i + 1, title);
+            let max_cells = ((pill.w - cw) / cw).max(1) as usize;
+            let text_y = r.y + (r.h - ch) / 2;
+            push_text(&mut f, &label, pill.x + cw / 2, text_y, cw, max_cells, rgba(color), active);
+        }
+    }
+
+    // ---- panes -----------------------------------------------------------
+    let active_id = mux.active_pane_id();
+    let multi = mux.layout.panes.len() > 1;
+    for (id, r) in &mux.layout.panes {
+        let Some(pane) = mux.panes.get(id) else { continue };
+        let is_active = Some(*id) == active_id;
+        let mut t = pane.term.lock().unwrap();
+        let (dfg, dbg) = if t.modes.reverse_video { (pal.bg, pal.fg) } else { (pal.fg, pal.bg) };
+        if t.modes.reverse_video {
+            f.under.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, color: rgba(dbg), radius: 0.0 });
+        }
+        let ox = r.x + m.padding;
+        let oy = r.y + m.padding;
+        let clip = Rect { x: r.x, y: r.y, w: r.w, h: r.h };
+        let top_abs = t.top_visible_abs();
+        let sel = pane.selection;
+        let line_th = (ch / 14).max(1);
+
+        // Tektronix / ReGIS overlay replaces the text view
+        if t.vector.is_some() {
+            let tek_active = t.tek_active();
+            let (iw, ih) = (r.w - 2 * m.padding, r.h - 2 * m.padding);
+            let cv = t.vector.as_mut().unwrap();
+            let s = (iw as f32 / cv.width).min(ih as f32 / cv.height);
+            let (dw, dh) = ((cv.width * s) as i32, (cv.height * s) as i32);
+            let (dx, dy) = (ox + (iw - dw) / 2, oy + (ih - dh) / 2);
+            let img = cv.rasterize(dw, dh, dbg, (1.2 * inp.scale).max(1.0));
+            f.images.push(ImageDraw { img, x: dx, y: dy, w: dw, h: dh, clip });
+            for tx in &cv.texts {
+                for (k, c) in tx.text.chars().enumerate() {
+                    if c == ' ' {
+                        continue;
+                    }
+                    let gx = dx + ((tx.x + k as f32 * cv.char_w) * s) as i32;
+                    let gy = dy + (tx.y * s) as i32;
+                    f.glyphs.push(GlyphDraw { x: gx, y: gy, key: GlyphKey { c, bold: false, italic: false }, color: rgba(tx.color) });
+                }
+            }
+            let frame_c = [pal.split[0], pal.split[1], pal.split[2], 255];
+            for q in [(dx, dy, dw, 1), (dx, dy + dh - 1, dw, 1), (dx, dy, 1, dh), (dx + dw - 1, dy, 1, dh)] {
+                f.over.push(Quad { x: q.0, y: q.1, w: q.2, h: q.3, color: frame_c, radius: 0.0 });
+            }
+            let label = match (cv.kind, tek_active) {
+                (crate::vector::Kind::Tek, true) => "Tektronix 4014".to_string(),
+                (crate::vector::Kind::Tek, false) => "Tektronix 4014 · 아무 키나 누르면 돌아갑니다".to_string(),
+                (crate::vector::Kind::Regis, _) => "ReGIS · 아무 키나 누르면 돌아갑니다".to_string(),
+            };
+            let lw: usize = label.chars().map(|c| c.width().unwrap_or(0)).sum();
+            let lx = r.x + r.w - m.padding - lw as i32 * cw - cw;
+            let ly = r.y + r.h - m.padding - ch;
+            push_text(&mut f, &label, lx, ly, cw, lw + 1, [pal.tab_inactive_text[0], pal.tab_inactive_text[1], pal.tab_inactive_text[2], 255], false);
+            if multi && !is_active {
+                f.over.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, color: [dbg[0], dbg[1], dbg[2], 70], radius: 0.0 });
+            }
+            continue;
+        }
+
+        // images
+        for p in &t.placements {
+            if p.alt != t.alt {
+                continue;
+            }
+            let row = p.abs_line - top_abs;
+            if row + p.rows as i64 <= 0 || row >= t.rows as i64 {
+                continue;
+            }
+            let area_w = p.cols as i32 * cw;
+            let area_h = p.rows as i32 * ch;
+            let (iw, ih) = (p.img.w as f32, p.img.h as f32);
+            let fits_native = area_w >= iw as i32 && area_h >= ih as i32 && area_w - (iw as i32) < cw && area_h - (ih as i32) < ch;
+            let s = if fits_native { 1.0 } else { (area_w as f32 / iw).min(area_h as f32 / ih) };
+            f.images.push(ImageDraw {
+                img: p.img.clone(),
+                x: ox + p.col as i32 * cw,
+                y: oy + row as i32 * ch,
+                w: (iw * s).round().max(1.0) as i32,
+                h: (ih * s).round().max(1.0) as i32,
+                clip,
+            });
+        }
+
+        // cells
+        for y in 0..t.rows {
+            let Some(row) = t.visible_row(y) else { continue };
+            let abs = top_abs + y as i64;
+            let py = oy + y as i32 * ch;
+            let mut run: Option<(i32, i32, [u8; 3])> = None; // x0, x1, color
+            let ncols = row.cells.len().min(t.cols);
+            for x in 0..ncols {
+                let cell = row.cells[x];
+                let bold = cell.flags & attr::BOLD != 0;
+                let mut fg = pal.resolve(cell.fg, dfg, bold);
+                let mut bg = pal.resolve(cell.bg, dbg, false);
+                if cell.flags & attr::REVERSE != 0 {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if cell.flags & attr::DIM != 0 {
+                    fg = mix(fg, bg, 0.45);
+                }
+                if sel.map(|s| s.contains(abs, x)).unwrap_or(false) {
+                    fg = pal.sel_fg;
+                    bg = pal.sel_bg;
+                }
+                if cell.flags & attr::HIDDEN != 0 {
+                    fg = bg;
+                }
+                let px = ox + x as i32 * cw;
+                // background runs
+                if bg != dbg {
+                    match &mut run {
+                        Some((_, x1, c)) if *c == bg && *x1 == px => *x1 = px + cw,
+                        _ => {
+                            if let Some((x0, x1, c)) = run.take() {
+                                f.under.push(Quad { x: x0, y: py, w: x1 - x0, h: ch, color: rgba(c), radius: 0.0 });
+                            }
+                            run = Some((px, px + cw, bg));
+                        }
+                    }
+                } else if let Some((x0, x1, c)) = run.take() {
+                    f.under.push(Quad { x: x0, y: py, w: x1 - x0, h: ch, color: rgba(c), radius: 0.0 });
+                }
+                if cell.flags & attr::SPACER != 0 {
+                    continue;
+                }
+                let wide = cell.flags & attr::WIDE != 0;
+                let width = if wide { cw * 2 } else { cw };
+                if cell.c != ' ' {
+                    f.glyphs.push(GlyphDraw { x: px, y: py, key: GlyphKey { c: cell.c, bold, italic: cell.flags & attr::ITALIC != 0 }, color: rgba(fg) });
+                }
+                if cell.flags & attr::UNDERLINE != 0 {
+                    f.over.push(Quad { x: px, y: py + ch - line_th * 2, w: width, h: line_th, color: rgba(fg), radius: 0.0 });
+                }
+                if cell.flags & attr::STRIKE != 0 {
+                    f.over.push(Quad { x: px, y: py + ch / 2, w: width, h: line_th, color: rgba(fg), radius: 0.0 });
+                }
+            }
+            if let Some((x0, x1, c)) = run.take() {
+                f.under.push(Quad { x: x0, y: py, w: x1 - x0, h: ch, color: rgba(c), radius: 0.0 });
+            }
+        }
+
+        // cursor
+        let show_cursor = t.display_offset == 0 && t.modes.cursor_visible;
+        if show_cursor {
+            let px = ox + t.cx as i32 * cw;
+            let py = oy + t.cy as i32 * ch;
+            let cell = t.visible_row(t.cy).and_then(|r| r.cells.get(t.cx)).copied();
+            let wide = cell.map(|c| c.flags & attr::WIDE != 0).unwrap_or(false);
+            let w = if wide { cw * 2 } else { cw };
+            let focused = is_active && inp.window_focused;
+            let shape = pal.cursor_shape.filter(|_| t.cursor_shape == CursorShape::Block).unwrap_or(t.cursor_shape);
+            let cur = rgba(pal.cursor);
+            if is_active && !inp.preedit.is_empty() {
+                // IME composition: draw the preedit text over the cursor.
+                let pw: i32 = inp.preedit.chars().map(|c| c.width().unwrap_or(1) as i32).sum::<i32>() * cw;
+                let pw = pw.max(cw);
+                // hide the cell text underneath, then draw the composition
+                f.glyphs.retain(|g| !(g.y == py && g.x >= px && g.x < px + pw));
+                f.under.push(Quad { x: px, y: py, w: pw, h: ch, color: rgba(mix(pal.bg, pal.cursor, 0.25)), radius: 0.0 });
+                push_text(&mut f, inp.preedit, px, py, cw, 64, rgba(pal.fg), false);
+                f.over.push(Quad { x: px, y: py + ch - line_th * 2, w: pw, h: line_th, color: cur, radius: 0.0 });
+            } else if focused {
+                match shape {
+                    CursorShape::Block => {
+                        f.under.push(Quad { x: px, y: py, w, h: ch, color: cur, radius: 0.0 });
+                        if let Some(c) = cell {
+                            if c.c != ' ' && c.flags & attr::SPACER == 0 {
+                                // recolor the glyph under the cursor
+                                for g in f.glyphs.iter_mut().rev() {
+                                    if g.x == px && g.y == py {
+                                        g.color = rgba(pal.cursor_text);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CursorShape::Bar => f.over.push(Quad { x: px, y: py, w: (cw / 8).max(2), h: ch, color: cur, radius: 0.0 }),
+                    CursorShape::Underline => f.over.push(Quad { x: px, y: py + ch - (ch / 10).max(2), w, h: (ch / 10).max(2), color: cur, radius: 0.0 }),
+                }
+            } else {
+                let b = (inp.scale.round() as i32).max(1);
+                f.over.push(Quad { x: px, y: py, w, h: b, color: cur, radius: 0.0 });
+                f.over.push(Quad { x: px, y: py + ch - b, w, h: b, color: cur, radius: 0.0 });
+                f.over.push(Quad { x: px, y: py, w: b, h: ch, color: cur, radius: 0.0 });
+                f.over.push(Quad { x: px + w - b, y: py, w: b, h: ch, color: cur, radius: 0.0 });
+            }
+        }
+
+        // scrollback position indicator
+        if t.display_offset > 0 {
+            let total = t.scrollback.len() + t.rows;
+            let track_h = r.h - 2 * m.padding;
+            let thumb_h = ((t.rows as f32 / total as f32) * track_h as f32).max(ch as f32) as i32;
+            let pos = 1.0 - (t.display_offset as f32 / t.scrollback.len().max(1) as f32);
+            let ty = r.y + m.padding + ((track_h - thumb_h) as f32 * pos) as i32;
+            let tw = (4.0 * inp.scale) as i32;
+            f.over.push(Quad { x: r.x + r.w - tw - (2.0 * inp.scale) as i32, y: ty, w: tw, h: thumb_h, color: [pal.fg[0], pal.fg[1], pal.fg[2], 90], radius: tw as f32 / 2.0 });
+        }
+
+        if multi && !is_active {
+            f.over.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, color: [dbg[0], dbg[1], dbg[2], 70], radius: 0.0 });
+        }
+    }
+
+    for d in &mux.layout.dividers {
+        f.over.push(Quad { x: d.x, y: d.y, w: d.w, h: d.h, color: rgba(pal.split), radius: 0.0 });
+    }
+    f
+}
+
+fn push_text(f: &mut Frame, s: &str, x: i32, y: i32, cw: i32, max_cells: usize, color: Rgba, bold: bool) {
+    let mut used = 0usize;
+    let total: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
+    let mut px = x;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0);
+        if w == 0 {
+            continue;
+        }
+        if total > max_cells && used + w >= max_cells {
+            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c: '…', bold, italic: false }, color });
+            break;
+        }
+        if used + w > max_cells {
+            break;
+        }
+        if c != ' ' {
+            f.glyphs.push(GlyphDraw { x: px, y, key: GlyphKey { c, bold, italic: false }, color });
+        }
+        px += cw * w as i32;
+        used += w;
+    }
+}
