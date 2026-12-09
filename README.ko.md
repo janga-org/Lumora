@@ -76,7 +76,7 @@ lumora --print-config      설명이 달린 기본 설정 출력
 
 ## 설정
 
-환경설정 창(⌘,)에서 바꾸고 **저장** 하거나(단축키도 환경설정 → 단축키에서 바꾸며, 메뉴에 바뀐 키가 표시됨), `~/.config/lumora/lumora.toml` 을 직접 고칩니다. `lumora --print-config > ~/.config/lumora/lumora.toml` 로 설명이 달린 기본 파일을 만들 수 있습니다.
+환경설정 창(⌘,)에서 바꾸고 **저장** 하거나(단축키와 F1~F12 도 환경설정 → 단축키에서 바꾸며, 메뉴에 바뀐 키가 표시됨), `~/.config/lumora/lumora.toml` 을 직접 고칩니다. `lumora --print-config > ~/.config/lumora/lumora.toml` 로 설명이 달린 기본 파일을 만들 수 있습니다.
 
 ```toml
 theme = "midnight"

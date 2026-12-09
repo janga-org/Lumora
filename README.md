@@ -76,7 +76,7 @@ All shortcuts, mouse actions and the framebuffer leader keys (Ctrl+B, then `c` `
 
 ## Configuration
 
-Change settings in Preferences (⌘,) and press **Save** (keyboard shortcuts too: Preferences → Keyboard shortcuts; menus show the keys in use), or edit `~/.config/lumora/lumora.toml`. `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default.
+Change settings in Preferences (⌘,) and press **Save** (keyboard shortcuts and F1–F12 too: Preferences → Keyboard shortcuts; menus show the keys in use), or edit `~/.config/lumora/lumora.toml`. `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default.
 
 ```toml
 theme = "midnight"

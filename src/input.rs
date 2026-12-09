@@ -84,6 +84,9 @@ pub enum Action {
     MergeTab,
     SelectAll,
     Find,
+    EditConfig,
+    ReloadConfig,
+    Minimize,
     /// Type the binding's text into the terminal.
     SendText,
     None,
@@ -126,6 +129,9 @@ impl Action {
             "find" => Find,
             "none" => None,
             "send_text" => SendText,
+            "edit_config" => EditConfig,
+            "reload_config" => ReloadConfig,
+            "minimize" => Minimize,
             t if t.starts_with("tab_") => Tab(t[4..].parse().ok().filter(|n| (1..=9).contains(n))?),
             _ => return Option::None,
         })
@@ -223,6 +229,7 @@ pub fn default_bindings() -> Vec<Binding> {
             ("super+ctrl+f", "toggle_fullscreen"),
             ("super+q", "quit"),
             ("super+,", "preferences"),
+            ("super+m", "minimize"),
             ("f1", "manual"),
             ("super+shift+t", "detach_pane"),
             ("super+shift+m", "merge_tab"),
@@ -334,6 +341,9 @@ impl Action {
             SelectAll => "select_all",
             Find => "find",
             SendText => "send_text",
+            EditConfig => "edit_config",
+            ReloadConfig => "reload_config",
+            Minimize => "minimize",
             None => "none",
         }
         .into()
@@ -347,7 +357,7 @@ impl Action {
         v.extend([
             SplitHorizontal, SplitVertical, NextPane, PrevPane, FocusLeft, FocusRight, FocusUp, FocusDown, DetachPane, MergeTab,
             Copy, Paste, SelectAll, Find, ClearScrollback, ScrollPageUp, ScrollPageDown, FontBigger, FontSmaller, FontReset,
-            ToggleFullscreen, Preferences, Manual, About, Menu, Quit,
+            ToggleFullscreen, Minimize, Preferences, EditConfig, ReloadConfig, Manual, About, Menu, Quit,
         ]);
         v
     }
@@ -821,6 +831,31 @@ mod tests {
         assert!(!usable_shortcut(Mods { shift: true, ..Mods::default() }, &Key::Char('a')));
         assert!(usable_shortcut(Mods::default(), &Key::Named(Named::F(5))));
         assert!(usable_shortcut(ctrl_shift, &Key::Char('a')));
+    }
+
+    #[test]
+    fn function_keys() {
+        let mut user = Vec::new();
+        // F1 opens the manual by default; hand it to the program
+        assert_eq!(fn_use(&bindings_quiet(&user), 1), FnUse::Run(Action::Manual));
+        set_fn_use(&mut user, 1, FnUse::Pass);
+        assert_eq!(fn_use(&bindings_quiet(&user), 1), FnUse::Pass);
+        // F5 types a command, F6 opens a tab
+        set_fn_use(&mut user, 5, FnUse::Text("ls -al\r".into()));
+        set_fn_use(&mut user, 6, FnUse::Run(Action::NewTab));
+        let b = bindings_quiet(&user);
+        assert_eq!(fn_use(&b, 5), FnUse::Text("ls -al\r".into()));
+        assert_eq!(fn_use(&b, 6), FnUse::Run(Action::NewTab));
+        // the command keeps its own key too
+        assert_eq!(shortcut_labels(&b, Action::NewTab).len(), 2);
+        reset_fn_use(&mut user, 1);
+        assert_eq!(fn_use(&bindings_quiet(&user), 1), FnUse::Run(Action::Manual));
+        // the text survives a save and load
+        let text = toml::to_string(&crate::config::Config { keys: user.clone(), ..Default::default() }).unwrap();
+        let back: crate::config::Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.keys, user);
+        assert_eq!(unescape_text("ls\\n\\e[A\\\\"), "ls\r\x1b[A\\");
+        assert_eq!(escape_text(&unescape_text("cd ~\\n")), "cd ~\\n");
     }
 
     #[test]

@@ -556,6 +556,18 @@ impl Core {
                 self.out.toggle_fullscreen = true;
                 Ok(())
             }
+            Action::Minimize => {
+                self.out.minimize = true;
+                Ok(())
+            }
+            Action::EditConfig => {
+                self.cmd(Cmd::EditConfig);
+                Ok(())
+            }
+            Action::ReloadConfig => {
+                self.cmd(Cmd::ReloadConfig);
+                Ok(())
+            }
             Action::Quit => {
                 self.out.quit = true;
                 Ok(())
@@ -844,8 +856,8 @@ impl Core {
             self.item("Full Screen", Action::ToggleFullscreen),
             MenuItem::sep(),
             self.item("Preferences…", Action::Preferences),
-            MenuItem::new(t("Edit Configuration File"), String::new(), Cmd::EditConfig),
-            MenuItem::new(t("Reload Configuration File"), String::new(), Cmd::ReloadConfig),
+            self.item("Edit Configuration File", Action::EditConfig),
+            self.item("Reload Configuration File", Action::ReloadConfig),
             MenuItem::sep(),
             self.item("Manual", Action::Manual),
             self.item("About Lumora", Action::About),

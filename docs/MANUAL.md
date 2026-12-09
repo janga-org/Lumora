@@ -88,7 +88,7 @@ Shortcuts follow key positions (US layout), so they work with any input source, 
 On Linux, the tab bar has **Menu** and **Edit** buttons. In framebuffer mode, Ctrl+B then Y copies the selection and Ctrl+B then V pastes from Lumora's clipboard.
 
 - **macOS menu bar**: Lumora (about, preferences, edit/reload configuration, hide, quit) · Shell (new tab, splits, move to new tab, merge, close) · Edit (copy, paste, select all, find, clear scrollback) · View (font size, full screen) · Window · Help (manual).
-- **≡ menu / right-click menus** look the same on macOS, Linux and the framebuffer. Pick with the mouse, or with ↑↓ and Enter; Esc closes.
+- **≡ menu / right-click menus** look the same on macOS, Linux and the framebuffer. Pick with the mouse, or with ↑↓ and Enter; Esc closes. A menu taller than the window scrolls with the wheel or the ▲ ▼ arrows.
 - **Manual**: F1 opens this manual in the current language; L switches between the five languages.
 
 ## 6. Preferences
@@ -117,7 +117,9 @@ Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration
 
 ### Keyboard shortcuts
 
-Choose **Keyboard shortcuts → Change…** to list every command with its keys. Select a command and press Enter (or click it), then press the new combination; Esc cancels. Letters, Enter, arrows and similar keys need Ctrl, Alt or ⌘ (Super on Linux); function keys work alone. If the key belonged to another command, that command loses it and the status line says so. Del removes a command's shortcut, R restores its default, **Reset All** restores every default. Changes take effect at once and appear in the ≡ menu, the pane menu and the macOS menu bar; **Save** keeps them. On macOS only ⌘ shortcuts appear in the menu bar; the others still work.
+Choose **Keyboard shortcuts → Change…** to list every command with its keys. Select a command and press Enter (or click it), then press the new combination; Esc cancels. Letters, Enter, arrows and similar keys need Ctrl, Alt or ⌘ (Super on Linux); function keys work alone. If the key belonged to another command, that command loses it and the status line says so. Del removes a command's shortcut, R restores its default, **Reset All** restores every default. Changes take effect at once and appear in the ≡ menu, the pane menu and the macOS menu bar; **Save** keeps them. On macOS only ⌘ shortcuts appear in the menu bar; the others still work. The list also has Edit Configuration File, Reload Configuration File and Minimize.
+
+**Function keys F1–F12** are listed at the end. For each one, ←→ (or the ‹ › arrows) chooses what it does: send it to the program as usual, type a text, or run any Lumora command. That also replaces a built-in function key, such as F1 for the manual. Enter (or a click on the selected row) types the text: `\n` is Enter, `\t` Tab, `\e` Escape. For example `git status\n` runs the command at once. Del hands the key back to the program, R restores its default. Function key settings apply in the window version; in framebuffer mode the keys go to the program.
 
 ## 7. Images and vector graphics
 
@@ -157,7 +159,7 @@ key = "super+shift+enter"
 action = "split_vertical"
 ```
 
-Shortcuts changed in Preferences are saved as `[[keys]]` entries; `action = "none"` switches a default key off.
+Shortcuts changed in Preferences are saved as `[[keys]]` entries; `action = "none"` switches a default key off and lets the key reach the program; `action = "send_text"` with `text = "…"` types a text.
 
 A `[colors]` table replaces the theme (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split, and a 16-color palette).
 

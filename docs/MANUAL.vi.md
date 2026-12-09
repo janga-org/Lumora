@@ -88,7 +88,7 @@ Phím tắt dựa theo vị trí phím (bố cục US), nên dùng được vớ
 Trên Linux, thanh thẻ có nút **Menu** và **Sửa**. Ở chế độ framebuffer, nhấn Ctrl+B rồi Y để sao chép vùng chọn, Ctrl+B rồi V để dán từ bộ nhớ tạm riêng của Lumora.
 
 - **Thanh menu macOS**: Lumora (giới thiệu, tùy chỉnh, sửa/tải lại tệp cấu hình, ẩn, thoát) · Shell (thẻ mới, chia khung, chuyển sang thẻ mới, gộp, đóng) · Sửa (sao chép, dán, chọn tất cả, tìm, xóa lịch sử cuộn) · Xem (cỡ chữ, toàn màn hình) · Cửa sổ · Trợ giúp (hướng dẫn).
-- **Menu ≡ / menu chuột phải** trông giống nhau trên macOS, Linux và framebuffer. Chọn bằng chuột, hoặc bằng ↑↓ và Enter; Esc để đóng.
+- **Menu ≡ / menu chuột phải** trông giống nhau trên macOS, Linux và framebuffer. Chọn bằng chuột, hoặc bằng ↑↓ và Enter; Esc để đóng. Menu dài hơn cửa sổ thì cuộn lên xuống bằng con lăn hoặc mũi tên ▲ ▼.
 - **Hướng dẫn**: F1 mở tài liệu này theo ngôn ngữ hiện tại; phím L chuyển qua lại giữa năm ngôn ngữ.
 
 ## 6. Tùy chỉnh
@@ -117,7 +117,9 @@ Phím: ↑↓ di chuyển, ←→ đổi giá trị, S lưu, Esc đóng. Các n�
 
 ### Phím tắt
 
-Chọn **Phím tắt → Thay đổi…** để xem mọi lệnh cùng phím của nó. Chọn một lệnh rồi nhấn Enter (hoặc bấm chuột), sau đó nhấn tổ hợp mới; Esc để hủy. Chữ cái, Enter, phím mũi tên và các phím tương tự cần kèm Ctrl, Alt hoặc ⌘ (Super trên Linux); phím chức năng dùng riêng được. Nếu phím đó đang thuộc lệnh khác, lệnh kia sẽ mất phím và dòng trạng thái sẽ báo. Del xóa phím tắt, R trả lệnh về mặc định, **Khôi phục tất cả** trả mọi phím về mặc định. Thay đổi có hiệu lực ngay và hiện trong menu ≡, menu khung và thanh menu macOS; nhấn **Lưu** để giữ lại. Thanh menu macOS chỉ hiện phím tắt có ⌘, các phím khác vẫn hoạt động.
+Chọn **Phím tắt → Thay đổi…** để xem mọi lệnh cùng phím của nó. Chọn một lệnh rồi nhấn Enter (hoặc bấm chuột), sau đó nhấn tổ hợp mới; Esc để hủy. Chữ cái, Enter, phím mũi tên và các phím tương tự cần kèm Ctrl, Alt hoặc ⌘ (Super trên Linux); phím chức năng dùng riêng được. Nếu phím đó đang thuộc lệnh khác, lệnh kia sẽ mất phím và dòng trạng thái sẽ báo. Del xóa phím tắt, R trả lệnh về mặc định, **Khôi phục tất cả** trả mọi phím về mặc định. Thay đổi có hiệu lực ngay và hiện trong menu ≡, menu khung và thanh menu macOS; nhấn **Lưu** để giữ lại. Thanh menu macOS chỉ hiện phím tắt có ⌘, các phím khác vẫn hoạt động. Danh sách còn có Sửa tệp cấu hình, Tải lại tệp cấu hình và Thu nhỏ.
+
+**Phím chức năng F1–F12** nằm ở cuối danh sách. Với mỗi phím, dùng ←→ (hoặc mũi tên ‹ ›) để chọn việc nó làm: gửi cho chương trình như thường, gõ một đoạn chữ, hoặc chạy bất kỳ lệnh Lumora nào. Các phím chức năng có sẵn như F1 mở hướng dẫn cũng đổi được theo cách này. Enter (hoặc bấm lại vào dòng đang chọn) để nhập chữ: `\n` là Enter, `\t` là Tab, `\e` là Esc. Ví dụ `git status\n` sẽ chạy lệnh ngay khi nhấn. Del trả phím về cho chương trình, R khôi phục mặc định. Cài đặt phím chức năng áp dụng cho bản cửa sổ; ở chế độ framebuffer phím được gửi thẳng cho chương trình.
 
 ## 7. Hình ảnh và đồ họa vector
 
@@ -157,7 +159,7 @@ key = "super+shift+enter"
 action = "split_vertical"
 ```
 
-Phím tắt đổi trong Tùy chỉnh được lưu thành các mục `[[keys]]`; `action = "none"` tắt một phím mặc định.
+Phím tắt đổi trong Tùy chỉnh được lưu thành các mục `[[keys]]`; `action = "none"` tắt một phím mặc định và để phím đó tới chương trình; `action = "send_text"` cùng `text = "…"` sẽ gõ chữ.
 
 Bảng `[colors]` thay cho màu của chủ đề (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split và bảng màu palette 16 màu).
 

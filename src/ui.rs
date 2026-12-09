@@ -104,6 +104,8 @@ pub struct Menu {
     /// Pointer has moved since the menu opened (press-drag-release selects).
     moved: bool,
     opened_at: (i32, i32),
+    /// First item shown when the menu is taller than the window.
+    top: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +157,71 @@ struct KeysPage {
     top: usize,
     /// Waiting for the new key of the selected action.
     capture: bool,
+    /// Text of the selected function key being typed (escaped form).
+    edit: Option<String>,
+}
+
+/// Function keys listed after the commands on the shortcut page.
+const FKEYS: usize = 12;
+
+fn keys_total() -> usize {
+    Action::editable().len() + FKEYS
+}
+
+/// The function key shown on row `i`, if it is one.
+fn row_fkey(i: usize) -> Option<u8> {
+    let n = Action::editable().len();
+    (i >= n).then(|| (i - n + 1) as u8)
+}
+
+fn fkey_name(n: u8) -> String {
+    tf("{} key", &[&format!("F{}", n)])
+}
+
+fn fn_value(u: &input::FnUse) -> String {
+    match u {
+        input::FnUse::Pass => t("Sent to the program").into(),
+        input::FnUse::Text(s) => tf("Types “{}”", &[&input::escape_text(s)]),
+        input::FnUse::Run(a) => action_title(*a),
+    }
+}
+
+/// Next choice for a function key: program · text · each command.
+fn fn_cycle(cur: &input::FnUse, d: i32) -> input::FnUse {
+    use input::FnUse;
+    let acts = Action::editable();
+    let n = acts.len() + 2;
+    let at = match cur {
+        FnUse::Pass => 0,
+        FnUse::Text(_) => 1,
+        FnUse::Run(a) => acts.iter().position(|x| x == a).map(|i| i + 2).unwrap_or(0),
+    };
+    match (at as i32 + d).rem_euclid(n as i32) as usize {
+        0 => FnUse::Pass,
+        1 => FnUse::Text(match cur {
+            FnUse::Text(s) => s.clone(),
+            _ => String::new(),
+        }),
+        i => FnUse::Run(acts[i - 2]),
+    }
+}
+
+/// Step function key `n` through its choices; choosing text starts typing it.
+fn fn_step(p: &mut Prefs, cfg: &mut Config, n: u8, d: i32) -> UiResult {
+    let cur = input::fn_use(&input::bindings_quiet(&cfg.keys), n);
+    let next = fn_cycle(&cur, d);
+    let Some(kp) = &mut p.keys else { return UiResult::Handled };
+    if let input::FnUse::Text(s) = &next {
+        kp.edit = Some(input::escape_text(s));
+    }
+    p.status = match &next {
+        input::FnUse::Pass => tf("{} now goes to the program", &[&fkey_name(n)]),
+        input::FnUse::Text(_) => String::new(),
+        input::FnUse::Run(a) => tf("{} now runs “{}”", &[&fkey_name(n), &action_title(*a)]),
+    };
+    input::set_fn_use(&mut cfg.keys, n, next);
+    p.dirty = true;
+    UiResult::Changed(Apply::Keys)
 }
 
 type KeysButtonRect = (Rect, KeysButton, &'static str);
@@ -197,6 +264,9 @@ pub fn action_title(a: Action) -> String {
         FontSmaller => "Smaller Text",
         FontReset => "Actual Text Size",
         ToggleFullscreen => "Full Screen",
+        Minimize => "Minimize",
+        EditConfig => "Edit Configuration File",
+        ReloadConfig => "Reload Configuration File",
         Preferences => "Preferences…",
         Manual => "Lumora Manual",
         About => "About Lumora",
@@ -264,7 +334,12 @@ fn text_w(s: &str, cw: i32) -> i32 {
 
 struct MenuGeo {
     rect: Rect,
+    /// One per item; items scrolled out of view have zero height.
     rows: Vec<Rect>,
+    /// Scroll arrows, when the menu does not fit.
+    up: Option<Rect>,
+    down: Option<Rect>,
+    max_top: usize,
 }
 
 struct Dialog {
@@ -285,11 +360,13 @@ impl Ui {
 
     /// A text field is being edited: typed text goes to `text`.
     pub fn wants_text(&self) -> bool {
-        false
+        matches!(&self.overlay, Overlay::Prefs(Prefs { keys: Some(KeysPage { edit: Some(_), .. }), .. }))
     }
 
     pub fn text(&mut self, s: &str) {
-        let _ = s;
+        if let Overlay::Prefs(Prefs { keys: Some(KeysPage { edit: Some(buf), .. }), .. }) = &mut self.overlay {
+            buf.extend(s.chars().filter(|c| !c.is_control()));
+        }
     }
 
     /// Waiting for a new shortcut: menu key equivalents must not swallow it.
@@ -314,7 +391,7 @@ impl Ui {
     }
 
     pub fn open_menu(&mut self, x: i32, y: i32, items: Vec<MenuItem>) {
-        self.overlay = Overlay::Menu(Menu { x, y, items, hover: None, moved: false, opened_at: (x, y) });
+        self.overlay = Overlay::Menu(Menu { x, y, items, hover: None, moved: false, opened_at: (x, y), top: 0 });
     }
 
     pub fn open_prefs(&mut self, mut families: Vec<String>, current: &str) {
@@ -348,17 +425,70 @@ impl Ui {
         let lw = m.items.iter().map(|i| text_w(&i.label, g.cw)).max().unwrap_or(0);
         let sw = m.items.iter().map(|i| text_w(&i.shortcut, g.cw)).max().unwrap_or(0);
         let w = lw + sw + g.cw * 6 + pad * 2;
-        let h: i32 = m.items.iter().map(|i| if i.is_sep() { sep_h } else { item_h }).sum::<i32>() + pad * 2;
+        let heights: Vec<i32> = m.items.iter().map(|i| if i.is_sep() { sep_h } else { item_h }).collect();
+        let h: i32 = heights.iter().sum::<i32>() + pad * 2;
         let x = m.x.min(g.w - w - 2).max(2);
-        let y = if m.y + h > g.h { (m.y - h).max(2) } else { m.y };
+        let avail = g.h - 4;
+        if h <= avail {
+            let y = if m.y + h > g.h { (m.y - h).max(2) } else { m.y };
+            let mut rows = Vec::new();
+            let mut cy = y + pad;
+            for ih in heights {
+                rows.push(Rect { x: x + pad, y: cy, w: w - pad * 2, h: ih });
+                cy += ih;
+            }
+            return MenuGeo { rect: Rect { x, y, w, h }, rows, up: None, down: None, max_top: 0 };
+        }
+        // taller than the window: fill the height, scroll between two arrows
+        let arrow_h = item_h;
+        let y = 2;
+        let inner = avail - pad * 2 - arrow_h * 2;
+        let mut max_top = heights.len();
+        let mut acc = 0;
+        while max_top > 0 && acc + heights[max_top - 1] <= inner {
+            max_top -= 1;
+            acc += heights[max_top];
+        }
+        let top = m.top.min(max_top);
         let mut rows = Vec::new();
-        let mut cy = y + pad;
-        for it in &m.items {
-            let ih = if it.is_sep() { sep_h } else { item_h };
-            rows.push(Rect { x: x + pad, y: cy, w: w - pad * 2, h: ih });
+        let mut cy = y + pad + arrow_h;
+        let mut more = false;
+        for (i, ih) in heights.iter().enumerate() {
+            if i < top || more || cy + ih > y + pad + arrow_h + inner {
+                more |= i >= top;
+                rows.push(Rect { x: x + pad, y: cy, w: w - pad * 2, h: 0 });
+                continue;
+            }
+            rows.push(Rect { x: x + pad, y: cy, w: w - pad * 2, h: *ih });
             cy += ih;
         }
-        MenuGeo { rect: Rect { x, y, w, h }, rows }
+        let up = Rect { x: x + pad, y: y + pad, w: w - pad * 2, h: arrow_h };
+        let down = Rect { x: x + pad, y: y + avail - pad - arrow_h, w: w - pad * 2, h: arrow_h };
+        MenuGeo { rect: Rect { x, y, w, h: avail }, rows, up: Some(up), down: Some(down), max_top }
+    }
+
+    fn menu_scroll(&mut self, d: isize) {
+        let max = if let Overlay::Menu(m) = &self.overlay { self.menu_geo(m).max_top } else { return };
+        if let Overlay::Menu(m) = &mut self.overlay {
+            m.top = (m.top as isize + d).clamp(0, max as isize) as usize;
+        }
+    }
+
+    /// Scroll so the keyboard-selected item is in view.
+    fn menu_reveal(&mut self) {
+        for _ in 0..200 {
+            let Overlay::Menu(m) = &self.overlay else { return };
+            let Some(h) = m.hover else { return };
+            let geo = self.menu_geo(m);
+            let d = if h < m.top.min(geo.max_top) {
+                -1
+            } else if geo.rows[h].h == 0 && m.top < geo.max_top {
+                1
+            } else {
+                return;
+            };
+            self.menu_scroll(d);
+        }
     }
 
     /// Centered dialog `cols` cells wide (at most), `want_h` px high (at most).
@@ -415,7 +545,7 @@ impl Ui {
         let body_top = d.rect.y + d.head + g.ch / 2;
         let body_h = d.rect.h - d.head - foot - g.ch - g.ch / 2;
         let vis = (body_h / row_h).max(1) as usize;
-        let n = Action::editable().len();
+        let n = keys_total();
         let rows = (top..n.min(top + vis))
             .enumerate()
             .map(|(i, a)| (Rect { x: d.rect.x + g.cw * 2, y: body_top + i as i32 * row_h, w: d.rect.w - g.cw * 4, h: row_h }, a))
@@ -502,6 +632,14 @@ impl Ui {
                     self.close();
                     return UiResult::Handled;
                 }
+                if geo.up.map(|r| r.contains(x, y)).unwrap_or(false) {
+                    self.menu_scroll(-3);
+                    return UiResult::Handled;
+                }
+                if geo.down.map(|r| r.contains(x, y)).unwrap_or(false) {
+                    self.menu_scroll(3);
+                    return UiResult::Handled;
+                }
                 match geo.rows.iter().position(|r| r.contains(x, y)).and_then(|i| m.items[i].cmd.clone()) {
                     Some(c) if !right => {
                         self.close();
@@ -550,6 +688,10 @@ impl Ui {
     }
 
     pub fn wheel(&mut self, lines: isize) -> bool {
+        if matches!(self.overlay, Overlay::Menu(_)) {
+            self.menu_scroll(-lines);
+            return true;
+        }
         let rows = self.geo_rows();
         let self_vis = self.keys_visible();
         match &mut self.overlay {
@@ -558,7 +700,7 @@ impl Ui {
                 true
             }
             Overlay::Prefs(Prefs { keys: Some(kp), .. }) => {
-                let max = Action::editable().len().saturating_sub(self_vis) as isize;
+                let max = keys_total().saturating_sub(self_vis) as isize;
                 kp.top = (kp.top as isize - lines).clamp(0, max) as usize;
                 true
             }
@@ -591,8 +733,14 @@ impl Ui {
                 };
                 match k {
                     Key::Named(Named::Escape) => self.close(),
-                    Key::Named(Named::Down) => m.hover = step(m.hover, 1, m),
-                    Key::Named(Named::Up) => m.hover = step(m.hover, -1, m),
+                    Key::Named(Named::Down) => {
+                        m.hover = step(m.hover, 1, m);
+                        self.menu_reveal();
+                    }
+                    Key::Named(Named::Up) => {
+                        m.hover = step(m.hover, -1, m);
+                        self.menu_reveal();
+                    }
                     Key::Named(Named::Enter) | Key::Named(Named::Space) => {
                         if let Some(c) = m.hover.and_then(|i| m.items[i].cmd.clone()) {
                             self.close();
@@ -730,6 +878,7 @@ impl Ui {
                     KeysButton::ResetAll => {
                         cfg.keys.clear();
                         kp.capture = false;
+                        kp.edit = None;
                         p.dirty = true;
                         p.status = t("All shortcuts are back to their defaults").into();
                         return UiResult::Changed(Apply::Keys);
@@ -738,10 +887,29 @@ impl Ui {
                 return UiResult::Handled;
             }
         }
-        if let Some((_, i)) = rows.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some((r, i)) = rows.iter().find(|(r, _)| r.contains(x, y)) {
+            let was = kp.sel == *i;
             kp.sel = *i;
-            kp.capture = true;
+            kp.capture = false;
+            kp.edit = None;
             p.status.clear();
+            match row_fkey(*i) {
+                Some(n) => {
+                    let (dec, inc) = fn_arrows(*r, self.geo.cw);
+                    if dec.contains(x, y) {
+                        return fn_step(p, cfg, n, -1);
+                    } else if inc.contains(x, y) {
+                        return fn_step(p, cfg, n, 1);
+                    } else if was {
+                        let cur = input::fn_use(&input::bindings_quiet(&cfg.keys), n);
+                        kp.edit = Some(match cur {
+                            input::FnUse::Text(s) => input::escape_text(&s),
+                            _ => String::new(),
+                        });
+                    }
+                }
+                None => kp.capture = true,
+            }
         }
         UiResult::Handled
     }
@@ -767,6 +935,30 @@ impl Ui {
             } else if hov(*row) {
                 l.quad(*row, rgba(mix(panel, pal.fg, 0.03)), 6.0 * g.sc);
             }
+            if let Some(n) = row_fkey(*i) {
+                if n == 1 {
+                    l.quad(Rect { x: row.x, y: row.y - 1, w: row.w, h: 1 }, rgba(border), 0.0);
+                }
+                let name = fkey_name(n);
+                push_label(l, &name, row.x + g.cw, ty, g.cw, 34, rgba(pal.fg), false);
+                let (dec, inc) = fn_arrows(*row, g.cw);
+                let (text, color) = match (&kp.edit, sel) {
+                    (Some(buf), true) => (format!("{}▏", buf), pal.cursor),
+                    _ => {
+                        let u = input::fn_use(&bindings, n);
+                        let c = if u == input::FnUse::Pass { dim } else { pal.fg };
+                        (fn_value(&u), c)
+                    }
+                };
+                let max = ((inc.x - dec.x - dec.w) / g.cw - 1).max(4);
+                let w = text_w(&text, g.cw).min(max * g.cw);
+                push_label(l, &text, dec.x + dec.w + (inc.x - dec.x - dec.w - w) / 2, ty, g.cw, max as usize, rgba(color), sel && kp.edit.is_some());
+                for (hs, ch) in [(dec, "‹"), (inc, "›")] {
+                    let c = if hov(hs) { pal.fg } else { dim };
+                    push_label(l, ch, hs.x + (hs.w - text_w(ch, g.cw)) / 2, ty, g.cw, 2, rgba(c), true);
+                }
+                continue;
+            }
             let name = action_title(acts[*i]);
             push_label(l, &name, row.x + g.cw, ty, g.cw, 34, rgba(pal.fg), false);
             let (text, color, bold) = if sel && kp.capture {
@@ -780,7 +972,7 @@ impl Ui {
             push_label(l, &text, row.x + row.w - g.cw - w, ty, g.cw, max as usize, rgba(color), bold);
         }
         // scroll position
-        let n = acts.len();
+        let n = keys_total();
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             if rows.len() < n {
                 let track = Rect { x: d.rect.x + d.rect.w - g.cw, y: first.0.y, w: (3.0 * g.sc) as i32, h: last.0.y + last.0.h - first.0.y };
@@ -799,8 +991,12 @@ impl Ui {
             let tc = if primary && p.dirty { pal.bg } else { pal.fg };
             push_label(l, label, b.x + (b.w - text_w(label, g.cw)) / 2, b.y + (b.h - g.ch) / 2, g.cw, 20, rgba(tc), primary);
         }
-        let status = if !p.status.is_empty() {
+        let status = if kp.edit.is_some() {
+            t("Type the text (\\n = Enter) · Enter saves · Esc cancels").into()
+        } else if !p.status.is_empty() {
             p.status.clone()
+        } else if row_fkey(kp.sel).is_some() {
+            t("←→ choose · Enter type text · Del to program · R default · Esc back").into()
         } else if kp.capture {
             t("Press the keys to use · Esc cancels").into()
         } else {
@@ -822,7 +1018,17 @@ impl Ui {
             Overlay::Menu(m) => {
                 let geo = self.menu_geo(m);
                 shadowed_panel(&mut l, geo.rect, panel, border, 8.0 * g.sc, g.sc);
+                let top = m.top.min(geo.max_top);
+                for (r, ch, on) in [(geo.up, "▲", top > 0), (geo.down, "▼", top < geo.max_top)] {
+                    if let Some(r) = r {
+                        let c = if on { pal.fg } else { mix(panel, dim, 0.35) };
+                        push_label(&mut l, ch, r.x + (r.w - text_w(ch, g.cw)) / 2, r.y + (r.h - g.ch) / 2, g.cw, 2, rgba(c), false);
+                    }
+                }
                 for (i, (it, row)) in m.items.iter().zip(&geo.rows).enumerate() {
+                    if row.h == 0 {
+                        continue;
+                    }
                     if it.is_sep() {
                         l.quad(Rect { x: row.x + g.cw / 2, y: row.y + row.h / 2, w: row.w - g.cw, h: 1 }, rgba(border), 0.0);
                         continue;
@@ -1062,12 +1268,48 @@ fn dialog_frame(l: &mut Layer, d: &Dialog, g: &Geo, pal: &Palette, panel: [u8; 3
 
 // ---- preferences model ---------------------------------------------------------
 
+/// The ‹ › boxes of a function key row.
+fn fn_arrows(row: Rect, cw: i32) -> (Rect, Rect) {
+    let w = (cw * 36).min(row.w / 2);
+    let dec = Rect { x: row.x + row.w - w, y: row.y, w: cw * 3, h: row.h };
+    let inc = Rect { x: row.x + row.w - cw * 3, y: row.y, w: cw * 3, h: row.h };
+    (dec, inc)
+}
+
 const SUPER: &str = if cfg!(target_os = "macos") { "⌘" } else { "Super" };
 
 /// A key on the shortcut page.
 fn keys_key(p: &mut Prefs, k: &Key, mods: Mods, cfg: &mut Config, vis: usize) -> UiResult {
     let acts = Action::editable();
     let Some(kp) = &mut p.keys else { return UiResult::Handled };
+    if let Some(buf) = &mut kp.edit {
+        match k {
+            Key::Named(Named::Escape) => kp.edit = None,
+            Key::Named(Named::Enter) => {
+                let text = input::unescape_text(buf);
+                kp.edit = None;
+                if let Some(n) = row_fkey(kp.sel) {
+                    p.status = if text.is_empty() {
+                        tf("{} now goes to the program", &[&fkey_name(n)])
+                    } else {
+                        tf("{} now types “{}”", &[&fkey_name(n), &input::escape_text(&text)])
+                    };
+                    let u = if text.is_empty() { input::FnUse::Pass } else { input::FnUse::Text(text) };
+                    input::set_fn_use(&mut cfg.keys, n, u);
+                    p.dirty = true;
+                    return UiResult::Changed(Apply::Keys);
+                }
+            }
+            Key::Named(Named::Backspace) => {
+                buf.pop();
+            }
+            Key::Named(Named::Space) => buf.push(' '),
+            // the framebuffer sends typed characters as keys
+            Key::Char(c) if !mods.ctrl && !mods.sup => buf.push(*c),
+            _ => {}
+        }
+        return UiResult::Handled;
+    }
     if kp.capture {
         if matches!(k, Key::Named(Named::Escape)) {
             kp.capture = false;
@@ -1089,7 +1331,8 @@ fn keys_key(p: &mut Prefs, k: &Key, mods: Mods, cfg: &mut Config, vis: usize) ->
         };
         return UiResult::Changed(Apply::Keys);
     }
-    let n = acts.len();
+    let n = keys_total();
+    let fk = row_fkey(kp.sel);
     let mut changed = false;
     match k {
         Key::Named(Named::Escape) => {
@@ -1103,6 +1346,30 @@ fn keys_key(p: &mut Prefs, k: &Key, mods: Mods, cfg: &mut Config, vis: usize) ->
         Key::Named(Named::PageUp) => kp.sel = kp.sel.saturating_sub(vis),
         Key::Named(Named::Home) => kp.sel = 0,
         Key::Named(Named::End) => kp.sel = n - 1,
+        Key::Named(Named::Left | Named::Right) if fk.is_some() => {
+            let d = if matches!(k, Key::Named(Named::Left)) { -1 } else { 1 };
+            return fn_step(p, cfg, fk.unwrap_or(1), d);
+        }
+        Key::Named(Named::Enter | Named::Space) if fk.is_some() => {
+            let cur = input::fn_use(&input::bindings_quiet(&cfg.keys), fk.unwrap_or(1));
+            kp.edit = Some(match cur {
+                input::FnUse::Text(s) => input::escape_text(&s),
+                _ => String::new(),
+            });
+            p.status.clear();
+        }
+        Key::Named(Named::Backspace | Named::Delete) if fk.is_some() => {
+            let n = fk.unwrap_or(1);
+            input::set_fn_use(&mut cfg.keys, n, input::FnUse::Pass);
+            p.status = tf("{} now goes to the program", &[&fkey_name(n)]);
+            changed = true;
+        }
+        Key::Char('r') if fk.is_some() => {
+            let n = fk.unwrap_or(1);
+            input::reset_fn_use(&mut cfg.keys, n);
+            p.status = tf("{} is back to its default", &[&fkey_name(n)]);
+            changed = true;
+        }
         Key::Named(Named::Enter | Named::Space) => {
             kp.capture = true;
             p.status.clear();
@@ -1578,6 +1845,56 @@ mod tests {
         assert!(ui.is_open());
         ui.key(&Key::Named(Named::Escape), Mods::default(), &mut c);
         assert!(!ui.is_open());
+    }
+
+    #[test]
+    fn function_key_gets_text() {
+        let mut ui = Ui::new();
+        ui.set_geo(1200, 900, 9, 18, 1.0);
+        let mut c = Config::default();
+        ui.open_prefs(vec!["A".into()], "A");
+        for _ in 0..fields().len() - 1 {
+            ui.key(&Key::Named(Named::Down), Mods::default(), &mut c);
+        }
+        ui.key(&Key::Named(Named::Enter), Mods::default(), &mut c);
+        ui.key(&Key::Named(Named::End), Mods::default(), &mut c);
+        assert!(!ui.wants_text());
+        // F12: program -> text, typing starts at once
+        ui.key(&Key::Named(Named::Right), Mods::default(), &mut c);
+        assert!(ui.wants_text());
+        ui.text("git status\\n");
+        assert!(matches!(ui.key(&Key::Named(Named::Enter), Mods::default(), &mut c), UiResult::Changed(Apply::Keys)));
+        assert!(!ui.wants_text());
+        let b = input::bindings_quiet(&c.keys);
+        assert_eq!(input::fn_use(&b, 12), input::FnUse::Text("git status\r".into()));
+        // one more step: the first command
+        ui.key(&Key::Named(Named::Right), Mods::default(), &mut c);
+        let b = input::bindings_quiet(&c.keys);
+        assert_eq!(input::fn_use(&b, 12), input::FnUse::Run(Action::editable()[0]));
+    }
+
+    #[test]
+    fn long_menu_scrolls() {
+        let mut ui = Ui::new();
+        ui.set_geo(800, 300, 9, 18, 1.0);
+        let items: Vec<MenuItem> = (0..40).map(|i| MenuItem::new(&format!("item {}", i), String::new(), Cmd::Act(Action::NewTab))).collect();
+        ui.open_menu(10, 10, items);
+        let Overlay::Menu(m) = &ui.overlay else { panic!() };
+        let geo = ui.menu_geo(m);
+        assert!(geo.rect.y >= 0 && geo.rect.y + geo.rect.h <= 300);
+        assert!(geo.max_top > 0 && geo.rows[39].h == 0);
+        // the keyboard brings the last item into view
+        for _ in 0..40 {
+            ui.key(&Key::Named(Named::Down), Mods::default(), &mut Config::default());
+        }
+        let Overlay::Menu(m) = &ui.overlay else { panic!() };
+        assert_eq!(m.hover, Some(39));
+        assert!(ui.menu_geo(m).rows[39].h > 0);
+        // the wheel goes back to the top
+        ui.wheel(100);
+        let Overlay::Menu(m) = &ui.overlay else { panic!() };
+        assert_eq!(m.top, 0);
+        assert!(ui.menu_geo(m).rows[0].h > 0);
     }
 
 }

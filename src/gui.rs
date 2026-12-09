@@ -636,8 +636,8 @@ mod mac_menu {
             &item(core, t("About Lumora"), Action::About, "about"),
             &PredefinedMenuItem::separator(),
             &item(core, t("Preferences…"), Action::Preferences, "preferences"),
-            &MenuItem::with_id("c:edit_config", t("Edit Configuration File"), true, None),
-            &MenuItem::with_id("c:reload_config", t("Reload Configuration File"), true, None),
+            &item(core, t("Edit Configuration File"), Action::EditConfig, "edit_config"),
+            &item(core, t("Reload Configuration File"), Action::ReloadConfig, "reload_config"),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::hide(Some(t("Hide Lumora"))),
             &PredefinedMenuItem::hide_others(Some(t("Hide Others"))),
@@ -676,7 +676,7 @@ mod mac_menu {
         ]))?;
         let window = Submenu::new(t("Window"), true);
         e(window.append_items(&[
-            &PredefinedMenuItem::minimize(Some(t("Minimize"))),
+            &item(core, t("Minimize"), Action::Minimize, "minimize"),
             &PredefinedMenuItem::separator(),
             &item(core, t("Next Tab"), Action::NextTab, "next_tab"),
             &item(core, t("Previous Tab"), Action::PrevTab, "prev_tab"),
