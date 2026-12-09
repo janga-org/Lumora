@@ -35,6 +35,18 @@ Lumora 是一款用 Rust 编写、运行于 macOS 和 Linux（x86_64、arm64、r
 | --- | --- |
 | <img src="docs/screenshots/preferences.png" alt="偏好设置"> | <img src="docs/screenshots/shortcuts.png" alt="键盘快捷键（偏好设置 → 修改…）"> |
 
+## 安装
+
+从 [Releases](../../releases) 页面下载文件：
+
+| 系统 | 文件 | 安装方法 |
+| --- | --- | --- |
+| macOS（Apple 芯片） | `Lumora-<版本>-macOS-arm64.zip` | 解压后把 `Lumora.app` 移到“应用程序” |
+| Ubuntu 24.04 | `lumora_<版本>_ubuntu24.04_<架构>.deb` | `sudo apt install ./lumora_<版本>_ubuntu24.04_<架构>.deb` |
+| 其他 Linux（glibc 2.28 及以上） | `lumora-<版本>-linux-<架构>.tar.gz` | 解压后运行 `./install.sh`（安装到 `~/.local`；为所有用户安装用 `sudo ./install.sh /usr/local`） |
+
+Linux 文件提供 x86_64（amd64）、aarch64（arm64）和 riscv64 版本。`SHA256SUMS.txt` 中列有校验和。
+
 ## 构建
 
 需要 Rust 1.80 或更高版本。

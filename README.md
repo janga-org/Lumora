@@ -35,6 +35,18 @@ Menus, preferences and the manual come in English, Chinese, Japanese, Vietnamese
 | --- | --- |
 | <img src="docs/screenshots/preferences.png" alt="Preferences"> | <img src="docs/screenshots/shortcuts.png" alt="Keyboard shortcuts (Preferences → Change…)"> |
 
+## Install
+
+Download a file from the [Releases](../../releases) page:
+
+| System | File | How to install |
+| --- | --- | --- |
+| macOS (Apple silicon) | `Lumora-<version>-macOS-arm64.zip` | Unzip and move `Lumora.app` to Applications |
+| Ubuntu 24.04 | `lumora_<version>_ubuntu24.04_<arch>.deb` | `sudo apt install ./lumora_<version>_ubuntu24.04_<arch>.deb` |
+| Other Linux (glibc 2.28 or later) | `lumora-<version>-linux-<arch>.tar.gz` | Unpack it and run `./install.sh` (installs to `~/.local`; `sudo ./install.sh /usr/local` for all users) |
+
+Linux files come for x86_64 (amd64), aarch64 (arm64) and riscv64. `SHA256SUMS.txt` lists the checksums.
+
 ## Building
 
 Requires Rust 1.80 or later.

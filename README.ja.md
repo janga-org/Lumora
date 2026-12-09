@@ -35,6 +35,18 @@ Lumora は Rust で書かれた、macOS と Linux（x86_64・arm64・riscv64）�
 | --- | --- |
 | <img src="docs/screenshots/preferences.png" alt="環境設定"> | <img src="docs/screenshots/shortcuts.png" alt="キーボードショートカット（環境設定 → 変更…）"> |
 
+## インストール
+
+[Releases](../../releases) ページからファイルをダウンロードします：
+
+| システム | ファイル | インストール方法 |
+| --- | --- | --- |
+| macOS（Apple シリコン） | `Lumora-<バージョン>-macOS-arm64.zip` | 展開して `Lumora.app` を「アプリケーション」へ移動 |
+| Ubuntu 24.04 | `lumora_<バージョン>_ubuntu24.04_<アーキテクチャ>.deb` | `sudo apt install ./lumora_<バージョン>_ubuntu24.04_<アーキテクチャ>.deb` |
+| その他の Linux（glibc 2.28 以降） | `lumora-<バージョン>-linux-<アーキテクチャ>.tar.gz` | 展開して `./install.sh` を実行（`~/.local` にインストール。全ユーザー向けは `sudo ./install.sh /usr/local`） |
+
+Linux 用は x86_64（amd64）、aarch64（arm64）、riscv64 があります。チェックサムは `SHA256SUMS.txt` にあります。
+
 ## ビルド
 
 Rust 1.80 以降が必要です。

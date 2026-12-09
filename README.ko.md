@@ -35,6 +35,18 @@
 | --- | --- |
 | <img src="docs/screenshots/preferences.ko.png" alt="환경설정"> | <img src="docs/screenshots/shortcuts.ko.png" alt="단축키 (환경설정 → 바꾸기…)"> |
 
+## 설치
+
+[Releases](../../releases) 페이지에서 파일을 받습니다.
+
+| 시스템 | 파일 | 설치 방법 |
+| --- | --- | --- |
+| macOS (Apple 실리콘) | `Lumora-<버전>-macOS-arm64.zip` | 압축을 풀고 `Lumora.app` 을 응용 프로그램 폴더로 옮김 |
+| Ubuntu 24.04 | `lumora_<버전>_ubuntu24.04_<아키텍처>.deb` | `sudo apt install ./lumora_<버전>_ubuntu24.04_<아키텍처>.deb` |
+| 그 밖의 리눅스 (glibc 2.28 이상) | `lumora-<버전>-linux-<아키텍처>.tar.gz` | 압축을 풀고 `./install.sh` 실행 (`~/.local` 에 설치, 모든 사용자용은 `sudo ./install.sh /usr/local`) |
+
+리눅스용은 x86_64(amd64), aarch64(arm64), riscv64 가 있습니다. 체크섬은 `SHA256SUMS.txt` 에 있습니다.
+
 ## 빌드
 
 Rust(1.80 이상)가 필요합니다.

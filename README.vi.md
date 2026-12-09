@@ -35,6 +35,18 @@ Menu, tùy chỉnh và hướng dẫn có bằng tiếng Anh, tiếng Trung, ti�
 | --- | --- |
 | <img src="docs/screenshots/preferences.png" alt="Tùy chỉnh"> | <img src="docs/screenshots/shortcuts.png" alt="Phím tắt (Tùy chỉnh → Thay đổi…)"> |
 
+## Cài đặt
+
+Tải tệp từ trang [Releases](../../releases):
+
+| Hệ thống | Tệp | Cách cài |
+| --- | --- | --- |
+| macOS (Apple silicon) | `Lumora-<phiên bản>-macOS-arm64.zip` | Giải nén rồi chuyển `Lumora.app` vào Applications |
+| Ubuntu 24.04 | `lumora_<phiên bản>_ubuntu24.04_<kiến trúc>.deb` | `sudo apt install ./lumora_<phiên bản>_ubuntu24.04_<kiến trúc>.deb` |
+| Linux khác (glibc 2.28 trở lên) | `lumora-<phiên bản>-linux-<kiến trúc>.tar.gz` | Giải nén rồi chạy `./install.sh` (cài vào `~/.local`; cài cho mọi người dùng: `sudo ./install.sh /usr/local`) |
+
+Tệp Linux có cho x86_64 (amd64), aarch64 (arm64) và riscv64. `SHA256SUMS.txt` liệt kê mã kiểm tra.
+
 ## Biên dịch
 
 Cần Rust 1.80 trở lên.
