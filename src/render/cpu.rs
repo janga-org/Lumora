@@ -2,7 +2,7 @@
 //! Used by the CPU window renderer and the Linux framebuffer back end.
 
 use crate::font::Fonts;
-use crate::scene::{Frame, Quad, Rgba};
+use crate::scene::{Frame, Layer, Quad, Rgba};
 
 pub struct Canvas<'a> {
     pub buf: &'a mut [u32],
@@ -71,6 +71,12 @@ impl Canvas<'_> {
 pub fn draw(frame: &Frame, fonts: &mut Fonts, buf: &mut [u32], w: i32, h: i32) {
     let clear = (frame.clear[0] as u32) << 16 | (frame.clear[1] as u32) << 8 | frame.clear[2] as u32;
     buf.fill(clear);
+    for layer in &frame.layers {
+        draw_layer(layer, fonts, buf, w, h);
+    }
+}
+
+fn draw_layer(frame: &Layer, fonts: &mut Fonts, buf: &mut [u32], w: i32, h: i32) {
     let mut cv = Canvas { buf, w, h };
     for q in &frame.under {
         cv.quad(q);
@@ -162,6 +168,10 @@ impl super::Renderer for CpuRenderer {
 
     fn name(&self) -> &'static str {
         "cpu"
+    }
+
+    fn info(&self) -> String {
+        "CPU (소프트웨어 그리기)".into()
     }
 }
 

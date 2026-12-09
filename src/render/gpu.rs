@@ -117,6 +117,7 @@ pub struct GpuRenderer {
     capacity: usize,
     frame_no: u64,
     srgb: bool,
+    desc: String,
 }
 
 fn to_linear(c: u8) -> f32 {
@@ -274,6 +275,7 @@ impl GpuRenderer {
             capacity,
             frame_no: 0,
             srgb,
+            desc: format!("GPU · {:?} · {}", info.backend, info.name),
         })
     }
 
@@ -374,7 +376,7 @@ impl GpuRenderer {
     }
 
     /// Build glyph instances; None if the atlas overflowed.
-    fn glyph_insts(&mut self, frame: &Frame, fonts: &mut Fonts) -> Option<Vec<Inst>> {
+    fn glyph_insts(&mut self, frame: &crate::scene::Layer, fonts: &mut Fonts) -> Option<Vec<Inst>> {
         let mut out = Vec::with_capacity(frame.glyphs.len());
         for g in &frame.glyphs {
             let color = self.color(g.color);
@@ -405,28 +407,49 @@ impl super::Renderer for GpuRenderer {
             self.reset_atlas();
             self.atlas.generation = fonts.generation;
         }
-        let glyphs = match self.glyph_insts(frame, fonts) {
-            Some(g) => g,
-            None => {
-                self.reset_atlas();
-                self.glyph_insts(frame, fonts).unwrap_or_default()
+        let mut all_glyphs = Vec::new();
+        for layer in &frame.layers {
+            match self.glyph_insts(layer, fonts) {
+                Some(g) => all_glyphs.push(g),
+                None => {
+                    all_glyphs.clear();
+                    break;
+                }
             }
-        };
-
-        let mut insts: Vec<Inst> = frame.under.iter().map(|q| self.quad_inst(q)).collect();
-        let under_end = insts.len() as u32;
-        let mut image_draws = Vec::new();
-        for im in &frame.images {
-            self.image_bind(&im.img);
-            if !self.images.contains_key(&im.img.id) {
-                continue;
-            }
-            image_draws.push((insts.len() as u32, im.img.id, im.clip));
-            insts.push(Inst { rect: [im.x as f32, im.y as f32, im.w as f32, im.h as f32], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], params: [2.0, 0.0, 0.0, 0.0] });
         }
-        let text_start = insts.len() as u32;
-        insts.extend(glyphs);
-        insts.extend(frame.over.iter().map(|q| self.quad_inst(q)));
+        if all_glyphs.len() != frame.layers.len() {
+            self.reset_atlas();
+            all_glyphs = frame.layers.iter().map(|l| self.glyph_insts(l, fonts).unwrap_or_default()).collect();
+        }
+
+        // Per layer: [start, under_end) quads, images, [text_start, end) glyphs + over quads.
+        struct Span {
+            start: u32,
+            under_end: u32,
+            images: Vec<(u32, u64, crate::mux::Rect)>,
+            text_start: u32,
+            end: u32,
+        }
+        let mut insts: Vec<Inst> = Vec::new();
+        let mut spans = Vec::new();
+        for (layer, glyphs) in frame.layers.iter().zip(all_glyphs) {
+            let start = insts.len() as u32;
+            insts.extend(layer.under.iter().map(|q| self.quad_inst(q)));
+            let under_end = insts.len() as u32;
+            let mut images = Vec::new();
+            for im in &layer.images {
+                self.image_bind(&im.img);
+                if !self.images.contains_key(&im.img.id) {
+                    continue;
+                }
+                images.push((insts.len() as u32, im.img.id, im.clip));
+                insts.push(Inst { rect: [im.x as f32, im.y as f32, im.w as f32, im.h as f32], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], params: [2.0, 0.0, 0.0, 0.0] });
+            }
+            let text_start = insts.len() as u32;
+            insts.extend(glyphs);
+            insts.extend(layer.over.iter().map(|q| self.quad_inst(q)));
+            spans.push(Span { start, under_end, images, text_start, end: insts.len() as u32 });
+        }
         let total = insts.len() as u32;
 
         if insts.len() > self.capacity {
@@ -474,26 +497,28 @@ impl super::Renderer for GpuRenderer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.uniform_bind, &[]);
                 pass.set_vertex_buffer(0, self.instances.slice(..));
-                pass.set_bind_group(1, &self.atlas.bind, &[]);
-                if under_end > 0 {
-                    pass.draw(0..6, 0..under_end);
-                }
-                for (i, id, clip) in &image_draws {
-                    let x0 = clip.x.clamp(0, sw as i32) as u32;
-                    let y0 = clip.y.clamp(0, sh as i32) as u32;
-                    let x1 = (clip.x + clip.w).clamp(0, sw as i32) as u32;
-                    let y1 = (clip.y + clip.h).clamp(0, sh as i32) as u32;
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
+                for sp in &spans {
+                    pass.set_bind_group(1, &self.atlas.bind, &[]);
+                    if sp.under_end > sp.start {
+                        pass.draw(0..6, sp.start..sp.under_end);
                     }
-                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                    pass.set_bind_group(1, &self.images[id].bind, &[]);
-                    pass.draw(0..6, *i..*i + 1);
-                }
-                pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
-                pass.set_bind_group(1, &self.atlas.bind, &[]);
-                if total > text_start {
-                    pass.draw(0..6, text_start..total);
+                    for (i, id, clip) in &sp.images {
+                        let x0 = clip.x.clamp(0, sw as i32) as u32;
+                        let y0 = clip.y.clamp(0, sh as i32) as u32;
+                        let x1 = (clip.x + clip.w).clamp(0, sw as i32) as u32;
+                        let y1 = (clip.y + clip.h).clamp(0, sh as i32) as u32;
+                        if x1 <= x0 || y1 <= y0 {
+                            continue;
+                        }
+                        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                        pass.set_bind_group(1, &self.images[id].bind, &[]);
+                        pass.draw(0..6, *i..*i + 1);
+                    }
+                    pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
+                    pass.set_bind_group(1, &self.atlas.bind, &[]);
+                    if sp.end > sp.text_start {
+                        pass.draw(0..6, sp.text_start..sp.end);
+                    }
                 }
             }
         }
@@ -508,5 +533,9 @@ impl super::Renderer for GpuRenderer {
 
     fn name(&self) -> &'static str {
         "gpu"
+    }
+
+    fn info(&self) -> String {
+        self.desc.clone()
     }
 }

@@ -117,14 +117,31 @@ impl Node {
         }
     }
 
-    fn split(&mut self, target: PaneId, new: PaneId, dir: SplitDir) -> bool {
+    /// Replace leaf `target` by a split of itself and `new` (placed first when `new_first`).
+    fn insert(&mut self, target: PaneId, new: Node, dir: SplitDir, new_first: bool) -> Result<(), Node> {
         match self {
             Node::Leaf(id) if *id == target => {
-                *self = Node::Split { dir, ratio: 0.5, a: Box::new(Node::Leaf(target)), b: Box::new(Node::Leaf(new)) };
-                true
+                let old = Box::new(Node::Leaf(target));
+                let new = Box::new(new);
+                let (a, b) = if new_first { (new, old) } else { (old, new) };
+                *self = Node::Split { dir, ratio: 0.5, a, b };
+                Ok(())
             }
-            Node::Leaf(_) => false,
-            Node::Split { a, b, .. } => a.split(target, new, dir) || b.split(target, new, dir),
+            Node::Leaf(_) => Err(new),
+            Node::Split { a, b, .. } => match a.insert(target, new, dir, new_first) {
+                Ok(()) => Ok(()),
+                Err(new) => b.insert(target, new, dir, new_first),
+            },
+        }
+    }
+
+    fn set_ratio(&mut self, path: &[u8], r: f32) {
+        if let Node::Split { ratio, a, b, .. } = self {
+            match path.split_first() {
+                None => *ratio = r.clamp(0.08, 0.92),
+                Some((0, rest)) => a.set_ratio(rest, r),
+                Some((_, rest)) => b.set_ratio(rest, r),
+            }
         }
     }
 
@@ -143,27 +160,28 @@ impl Node {
         false
     }
 
-    fn layout(&self, r: Rect, gap: i32, out: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<Rect>) {
+    fn layout(&self, r: Rect, gap: i32, path: &mut Vec<u8>, out: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<Divider>) {
         match self {
             Node::Leaf(id) => out.push((*id, r)),
-            Node::Split { dir, ratio, a, b } => match dir {
-                SplitDir::Horizontal => {
-                    let wa = ((r.w - gap) as f32 * ratio).round() as i32;
-                    let ra = Rect { w: wa, ..r };
-                    let rb = Rect { x: r.x + wa + gap, w: r.w - wa - gap, ..r };
-                    dividers.push(Rect { x: r.x + wa, w: gap, ..r });
-                    a.layout(ra, gap, out, dividers);
-                    b.layout(rb, gap, out, dividers);
-                }
-                SplitDir::Vertical => {
-                    let ha = ((r.h - gap) as f32 * ratio).round() as i32;
-                    let ra = Rect { h: ha, ..r };
-                    let rb = Rect { y: r.y + ha + gap, h: r.h - ha - gap, ..r };
-                    dividers.push(Rect { y: r.y + ha, h: gap, ..r });
-                    a.layout(ra, gap, out, dividers);
-                    b.layout(rb, gap, out, dividers);
-                }
-            },
+            Node::Split { dir, ratio, a, b } => {
+                let (ra, rb, line) = match dir {
+                    SplitDir::Horizontal => {
+                        let wa = ((r.w - gap) as f32 * ratio).round() as i32;
+                        (Rect { w: wa, ..r }, Rect { x: r.x + wa + gap, w: r.w - wa - gap, ..r }, Rect { x: r.x + wa, w: gap, ..r })
+                    }
+                    SplitDir::Vertical => {
+                        let ha = ((r.h - gap) as f32 * ratio).round() as i32;
+                        (Rect { h: ha, ..r }, Rect { y: r.y + ha + gap, h: r.h - ha - gap, ..r }, Rect { y: r.y + ha, h: gap, ..r })
+                    }
+                };
+                dividers.push(Divider { rect: line, dir: *dir, area: r, path: path.clone() });
+                path.push(0);
+                a.layout(ra, gap, path, out, dividers);
+                path.pop();
+                path.push(1);
+                b.layout(rb, gap, path, out, dividers);
+                path.pop();
+            }
         }
     }
 }
@@ -194,6 +212,64 @@ pub struct Metrics {
     pub bar_left: i32,
     /// Show the tab bar even with a single tab.
     pub always_bar: bool,
+    /// Draw minimize / maximize / close buttons at the right of the tab bar.
+    pub window_buttons: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// A split line, with what is needed to drag it.
+#[derive(Clone, Debug)]
+pub struct Divider {
+    pub rect: Rect,
+    pub dir: SplitDir,
+    /// The area the split divides.
+    pub area: Rect,
+    /// Path from the tab root to the split node (0 = first child).
+    pub path: Vec<u8>,
+}
+
+/// Where a dragged tab or pane lands relative to a target pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// The side of `r` nearest to (x, y).
+    pub fn nearest(r: Rect, x: i32, y: i32) -> Side {
+        let fx = (x - r.x) as f32 / r.w.max(1) as f32;
+        let fy = (y - r.y) as f32 / r.h.max(1) as f32;
+        let d = [(fx, Side::Left), (1.0 - fx, Side::Right), (fy, Side::Top), (1.0 - fy, Side::Bottom)];
+        d.iter().min_by(|a, b| a.0.partial_cmp(&b.0).unwrap()).unwrap().1
+    }
+
+    /// The half of `r` that the dropped item will take.
+    pub fn half(self, r: Rect) -> Rect {
+        match self {
+            Side::Left => Rect { w: r.w / 2, ..r },
+            Side::Right => Rect { x: r.x + r.w / 2, w: r.w - r.w / 2, ..r },
+            Side::Top => Rect { h: r.h / 2, ..r },
+            Side::Bottom => Rect { y: r.y + r.h / 2, h: r.h - r.h / 2, ..r },
+        }
+    }
+
+    fn split(self) -> (SplitDir, bool) {
+        match self {
+            Side::Left => (SplitDir::Horizontal, true),
+            Side::Right => (SplitDir::Horizontal, false),
+            Side::Top => (SplitDir::Vertical, true),
+            Side::Bottom => (SplitDir::Vertical, false),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -201,7 +277,17 @@ pub struct Layout {
     pub tab_bar: Option<Rect>,
     pub tabs: Vec<(Rect, usize)>,
     pub panes: Vec<(PaneId, Rect)>,
-    pub dividers: Vec<Rect>,
+    pub dividers: Vec<Divider>,
+    /// "+" (new tab) and "≡" (menu) buttons in the tab bar.
+    pub new_tab_button: Option<Rect>,
+    pub menu_button: Option<Rect>,
+    pub window_buttons: Vec<(Rect, WinButton)>,
+}
+
+/// The close button inside a tab rectangle.
+pub fn tab_close_rect(r: Rect) -> Rect {
+    let s = (r.h * 9 / 20).max(8);
+    Rect { x: r.x + r.w - s - r.h / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
 }
 
 pub struct SpawnConfig {
@@ -242,9 +328,14 @@ impl Mux {
     }
 
     fn spawn_pane(&mut self, cwd: Option<PathBuf>) -> std::io::Result<PaneId> {
+        let (prog, args) = (self.spawn.program.clone(), self.spawn.args.clone());
+        self.spawn_program(cwd, &prog, &args)
+    }
+
+    fn spawn_program(&mut self, cwd: Option<PathBuf>, program: &str, args: &[String]) -> std::io::Result<PaneId> {
         let m = self.metrics;
         let (cols, rows) = (80u16, 24u16);
-        let (pty, mut child) = Pty::spawn(&self.spawn.program, &self.spawn.args, cwd.as_deref(), cols, rows, (cols as i32 * m.cell_w) as u16, (rows as i32 * m.cell_h) as u16)?;
+        let (pty, mut child) = Pty::spawn(program, args, cwd.as_deref(), cols, rows, (cols as i32 * m.cell_w) as u16, (rows as i32 * m.cell_h) as u16)?;
         let id = self.next_id;
         self.next_id += 1;
         let mut term = Terminal::new(cols as usize, rows as usize, self.spawn.scrollback);
@@ -284,13 +375,40 @@ impl Mux {
                 wake();
             })?;
         }
-        self.panes.insert(id, Pane { id, term, pty, writer, exited, selection: None, rect: Rect::default(), program: self.spawn.program.clone() });
+        self.panes.insert(id, Pane { id, term, pty, writer, exited, selection: None, rect: Rect::default(), program: program.to_string() });
         Ok(id)
     }
 
     fn current_cwd(&self) -> Option<PathBuf> {
         let id = self.active_pane_id()?;
         self.panes.get(&id)?.cwd()
+    }
+
+    /// Update colors / scrollback used for panes created from now on.
+    pub fn set_spawn_colors(&mut self, fg: [u8; 3], bg: [u8; 3], scrollback: usize) {
+        self.spawn.fg = fg;
+        self.spawn.bg = bg;
+        self.spawn.scrollback = scrollback;
+        for p in self.panes.values() {
+            let mut t = p.term.lock().unwrap();
+            t.fg_rgb = fg;
+            t.bg_rgb = bg;
+        }
+    }
+
+    /// Open a tab running a specific program (manual viewer, editor...).
+    pub fn new_tab_with(&mut self, program: &str, args: &[String]) -> std::io::Result<()> {
+        let cwd = self.current_cwd();
+        let id = self.spawn_program(cwd, program, args)?;
+        self.push_tab(id);
+        Ok(())
+    }
+
+    fn push_tab(&mut self, id: PaneId) {
+        let at = if self.tabs.is_empty() { 0 } else { (self.active_tab + 1).min(self.tabs.len()) };
+        self.tabs.insert(at, Tab { root: Node::Leaf(id), active: id });
+        self.active_tab = at;
+        self.relayout();
     }
 
     pub fn new_tab(&mut self) -> std::io::Result<()> {
@@ -308,10 +426,104 @@ impl Mux {
         let cwd = self.current_cwd();
         let id = self.spawn_pane(cwd)?;
         let tab = &mut self.tabs[self.active_tab];
-        tab.root.split(cur, id, dir);
+        let _ = tab.root.insert(cur, Node::Leaf(id), dir, false);
         tab.active = id;
         self.relayout();
         Ok(())
+    }
+
+    fn tab_of(&self, id: PaneId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.panes().contains(&id))
+    }
+
+    /// Take a pane out of its tab's tree (the pane keeps running).
+    /// Removes the tab if it becomes empty and keeps `active_tab` valid.
+    fn unlink(&mut self, id: PaneId) -> bool {
+        let Some(ti) = self.tab_of(id) else { return false };
+        let active_id = self.tabs.get(self.active_tab).map(|t| t.active);
+        let tab = &mut self.tabs[ti];
+        if matches!(tab.root, Node::Leaf(x) if x == id) {
+            self.tabs.remove(ti);
+            if ti < self.active_tab || self.active_tab >= self.tabs.len() {
+                self.active_tab = self.active_tab.saturating_sub(1);
+            }
+        } else {
+            let order = tab.panes();
+            let pos = order.iter().position(|&p| p == id).unwrap_or(0);
+            tab.root.remove(id);
+            if tab.active == id {
+                let rest = tab.panes();
+                tab.active = rest[pos.saturating_sub(1).min(rest.len() - 1)];
+            }
+        }
+        let _ = active_id;
+        true
+    }
+
+    /// Move a pane out of a split into its own new tab (after the current one).
+    pub fn detach_pane(&mut self, id: PaneId) {
+        let Some(ti) = self.tab_of(id) else { return };
+        if self.tabs[ti].panes().len() < 2 {
+            return;
+        }
+        self.unlink(id);
+        self.active_tab = ti.min(self.tabs.len() - 1);
+        self.push_tab(id);
+    }
+
+    /// Move a pane next to another pane (any tab).
+    pub fn move_pane(&mut self, id: PaneId, target: PaneId, side: Side) {
+        if id == target || self.tab_of(id).is_none() || self.tab_of(target).is_none() {
+            return;
+        }
+        self.unlink(id);
+        let Some(ti) = self.tab_of(target) else { return };
+        let (dir, first) = side.split();
+        let tab = &mut self.tabs[ti];
+        let _ = tab.root.insert(target, Node::Leaf(id), dir, first);
+        tab.active = id;
+        self.active_tab = ti;
+        self.relayout();
+    }
+
+    /// Merge every pane of tab `src` next to pane `target` (in another tab).
+    pub fn merge_tab(&mut self, src: usize, target: PaneId, side: Side) {
+        let Some(ti) = self.tab_of(target) else { return };
+        if src >= self.tabs.len() || src == ti {
+            return;
+        }
+        let tab = self.tabs.remove(src);
+        let moved_active = tab.active;
+        let ti = if src < ti { ti - 1 } else { ti };
+        let (dir, first) = side.split();
+        let t = &mut self.tabs[ti];
+        let _ = t.root.insert(target, tab.root, dir, first);
+        t.active = moved_active;
+        self.active_tab = ti;
+        self.relayout();
+    }
+
+    /// Reorder tabs.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active_tab = to;
+        self.relayout();
+    }
+
+    /// Drag a split line (ratio from the pointer position).
+    pub fn set_divider(&mut self, d: &Divider, x: i32, y: i32) {
+        let r = match d.dir {
+            SplitDir::Horizontal => (x - d.area.x) as f32 / d.area.w.max(1) as f32,
+            SplitDir::Vertical => (y - d.area.y) as f32 / d.area.h.max(1) as f32,
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.root.set_ratio(&d.path, r);
+        }
+        self.relayout();
     }
 
     pub fn close_pane(&mut self, id: PaneId) {
@@ -424,15 +636,29 @@ impl Mux {
             top = m.tab_bar_h;
             let n = self.tabs.len().max(1) as i32;
             let left = m.bar_left.max(m.padding);
+            let btn = m.tab_bar_h;
+            let win_w = if m.window_buttons { btn * 3 / 2 * 3 } else { 0 };
+            let right = m.width - win_w - if m.window_buttons { 0 } else { m.padding };
+            if m.window_buttons {
+                let bw = btn * 3 / 2;
+                for (k, kind) in [WinButton::Minimize, WinButton::Maximize, WinButton::Close].into_iter().enumerate() {
+                    layout.window_buttons.push((Rect { x: right + k as i32 * bw, y: 0, w: bw, h: btn }, kind));
+                }
+            }
+            // room for the "+" and "≡" buttons on the right
+            let avail = right - left - btn * 2;
             let max_w = m.cell_w * 28;
-            let tw = ((m.width - left - m.padding) / n).min(max_w).max(m.cell_w * 4);
+            let tw = (avail / n).min(max_w).max(m.cell_w * 6);
             for i in 0..self.tabs.len() {
                 layout.tabs.push((Rect { x: left + i as i32 * tw, y: 0, w: tw, h: m.tab_bar_h }, i));
             }
+            let plus_x = (left + n * tw).min(right - btn * 2);
+            layout.new_tab_button = Some(Rect { x: plus_x, y: 0, w: btn, h: btn });
+            layout.menu_button = Some(Rect { x: right - btn, y: 0, w: btn, h: btn });
         }
         if let Some(tab) = self.tabs.get(self.active_tab) {
             let area = Rect { x: 0, y: top, w: m.width, h: (m.height - top).max(1) };
-            tab.root.layout(area, m.gap, &mut layout.panes, &mut layout.dividers);
+            tab.root.layout(area, m.gap, &mut Vec::new(), &mut layout.panes, &mut layout.dividers);
         }
         for (id, r) in &layout.panes {
             if let Some(p) = self.panes.get_mut(id) {
@@ -465,5 +691,50 @@ impl Mux {
 
     pub fn tab_at(&self, x: i32, y: i32) -> Option<usize> {
         self.layout.tabs.iter().find(|(r, _)| r.contains(x, y)).map(|(_, i)| *i)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaves(n: &Node) -> Vec<PaneId> {
+        let mut v = Vec::new();
+        n.leaves(&mut v);
+        v
+    }
+
+    #[test]
+    fn insert_and_remove() {
+        let mut n = Node::Leaf(1);
+        n.insert(1, Node::Leaf(2), SplitDir::Horizontal, false).ok().unwrap();
+        n.insert(2, Node::Leaf(3), SplitDir::Vertical, true).ok().unwrap();
+        assert_eq!(leaves(&n), vec![1, 3, 2]);
+        assert!(n.remove(3));
+        assert_eq!(leaves(&n), vec![1, 2]);
+        assert!(n.insert(9, Node::Leaf(4), SplitDir::Vertical, false).is_err());
+    }
+
+    #[test]
+    fn divider_paths_and_ratio() {
+        let mut n = Node::Leaf(1);
+        n.insert(1, Node::Leaf(2), SplitDir::Horizontal, false).ok().unwrap();
+        n.insert(2, Node::Leaf(3), SplitDir::Vertical, false).ok().unwrap();
+        let (mut out, mut divs) = (Vec::new(), Vec::new());
+        n.layout(Rect { x: 0, y: 0, w: 101, h: 101 }, 1, &mut Vec::new(), &mut out, &mut divs);
+        assert_eq!(divs.len(), 2);
+        assert_eq!(divs[1].path, vec![1]);
+        n.set_ratio(&[], 0.25);
+        let (mut out2, mut divs2) = (Vec::new(), Vec::new());
+        n.layout(Rect { x: 0, y: 0, w: 101, h: 101 }, 1, &mut Vec::new(), &mut out2, &mut divs2);
+        assert_eq!(out2[0].1.w, 25);
+    }
+
+    #[test]
+    fn side_nearest() {
+        let r = Rect { x: 0, y: 0, w: 100, h: 100 };
+        assert_eq!(Side::nearest(r, 5, 50), Side::Left);
+        assert_eq!(Side::nearest(r, 50, 95), Side::Bottom);
+        assert_eq!(Side::Right.half(r), Rect { x: 50, y: 0, w: 50, h: 100 });
     }
 }

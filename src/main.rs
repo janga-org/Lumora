@@ -1,5 +1,6 @@
 //! Lumora — a GPU-accelerated terminal emulator for macOS and Linux.
 
+mod app;
 mod config;
 #[cfg(target_os = "linux")]
 mod fb;
@@ -12,6 +13,7 @@ mod pty;
 mod render;
 mod scene;
 mod term;
+mod ui;
 mod vector;
 
 use std::path::PathBuf;

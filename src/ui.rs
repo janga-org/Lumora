@@ -1,0 +1,1157 @@
+//! Overlays drawn by Lumora itself, identical on macOS, Linux and the
+//! framebuffer: pop-up menus, the preferences window, About and the manual.
+
+use std::sync::Arc;
+
+
+use crate::config::{Config, THEMES};
+use crate::graphics::ImageData;
+use crate::input::{Action, Key, Named};
+use crate::mux::Rect;
+use crate::scene::{alpha, mix, push_label, rgba, ui_units, ImageDraw, Layer, Palette};
+
+pub const MANUAL_EN: &str = include_str!("../docs/MANUAL.md");
+pub const MANUAL_KO: &str = include_str!("../docs/MANUAL.ko.md");
+
+/// Korean unless the locale says otherwise (the UI itself is Korean).
+fn prefer_korean() -> bool {
+    for v in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(l) = std::env::var(v) {
+            if !l.is_empty() && l != "C" && l != "POSIX" && !l.starts_with("C.") {
+                return l.starts_with("ko");
+            }
+        }
+    }
+    true
+}
+const ICON_PNG: &[u8] = include_bytes!("../packaging/icon.png");
+
+/// Something a menu item or button asks the application to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Act(Action),
+    CloseTab(usize),
+    /// Merge tab `.0` into tab `.1` (side by side).
+    MergeTabs(usize, usize),
+    MoveTab(usize, usize),
+    EditConfig,
+    ReloadConfig,
+    SaveConfig,
+    ResetConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apply {
+    /// Colors changed.
+    Colors,
+    /// Font family / size / line height changed.
+    Fonts,
+    /// Padding changed.
+    Layout,
+    /// Takes effect immediately without redraw work (flags).
+    Other,
+    /// Takes effect after a restart.
+    Restart,
+}
+
+pub enum UiResult {
+    /// Not for the overlay (no overlay open).
+    Ignored,
+    /// Consumed; redraw.
+    Handled,
+    Cmd(Cmd),
+    Changed(Apply),
+}
+
+pub struct MenuItem {
+    pub label: String,
+    pub shortcut: String,
+    pub cmd: Option<Cmd>,
+}
+
+impl MenuItem {
+    pub fn new(label: &str, shortcut: String, cmd: Cmd) -> MenuItem {
+        MenuItem { label: label.into(), shortcut, cmd: Some(cmd) }
+    }
+
+    pub fn disabled(label: &str) -> MenuItem {
+        MenuItem { label: label.into(), shortcut: String::new(), cmd: None }
+    }
+
+    pub fn sep() -> MenuItem {
+        MenuItem { label: "-".into(), shortcut: String::new(), cmd: None }
+    }
+
+    fn is_sep(&self) -> bool {
+        self.label == "-"
+    }
+}
+
+pub struct Menu {
+    pub x: i32,
+    pub y: i32,
+    pub items: Vec<MenuItem>,
+    hover: Option<usize>,
+    /// Pointer has moved since the menu opened (press-drag-release selects).
+    moved: bool,
+    opened_at: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Field {
+    Theme,
+    Font,
+    FontSize,
+    LineHeight,
+    Padding,
+    Cursor,
+    Scrollback,
+    BoldBright,
+    CopySelect,
+    OptionAlt,
+    Renderer,
+    Decorations,
+}
+
+fn fields() -> Vec<Field> {
+    use Field::*;
+    let mut v = vec![Theme, Font, FontSize, LineHeight, Padding, Cursor, Scrollback, BoldBright, CopySelect];
+    if cfg!(target_os = "macos") {
+        v.push(OptionAlt);
+    }
+    v.push(Renderer);
+    v.push(Decorations);
+    v
+}
+
+pub struct Prefs {
+    sel: usize,
+    families: Vec<String>,
+    /// Family in use when no font_family is configured.
+    current: String,
+    pub dirty: bool,
+    pub status: String,
+    hover: Option<(i32, i32)>,
+}
+
+pub struct About {
+    pub info: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Text,
+    H1,
+    H2,
+    Code,
+    Rule,
+}
+
+struct MLine {
+    style: Style,
+    /// (start in tenths of a cell, text, emphasized)
+    segs: Vec<(i32, String, bool)>,
+}
+
+pub struct Manual {
+    top: usize,
+    lines: Vec<MLine>,
+    cols: usize,
+    korean: bool,
+}
+
+pub enum Overlay {
+    None,
+    Menu(Menu),
+    Prefs(Prefs),
+    About(About),
+    Manual(Manual),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Geo {
+    w: i32,
+    h: i32,
+    cw: i32,
+    ch: i32,
+    sc: f32,
+}
+
+pub struct Ui {
+    pub overlay: Overlay,
+    geo: Geo,
+    icon: Option<Arc<ImageData>>,
+}
+
+// ---- geometry helpers --------------------------------------------------------
+
+fn text_w(s: &str, cw: i32) -> i32 {
+    crate::scene::label_w(s, cw)
+}
+
+struct MenuGeo {
+    rect: Rect,
+    rows: Vec<Rect>,
+}
+
+struct Dialog {
+    rect: Rect,
+    /// Title bar height.
+    head: i32,
+    close: Rect,
+}
+
+impl Ui {
+    pub fn new() -> Ui {
+        Ui { overlay: Overlay::None, geo: Geo::default(), icon: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        !matches!(self.overlay, Overlay::None)
+    }
+
+    pub fn set_geo(&mut self, w: i32, h: i32, cw: i32, ch: i32, sc: f32) {
+        self.geo = Geo { w, h, cw: cw.max(1), ch: ch.max(1), sc };
+        if let Overlay::Manual(m) = &mut self.overlay {
+            let cols = Self::manual_cols(&self.geo);
+            if cols != m.cols {
+                let keep = m.top as f32 / m.lines.len().max(1) as f32;
+                *m = Manual::new(cols, m.korean);
+                m.top = (keep * m.lines.len() as f32) as usize;
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.overlay = Overlay::None;
+    }
+
+    pub fn open_menu(&mut self, x: i32, y: i32, items: Vec<MenuItem>) {
+        self.overlay = Overlay::Menu(Menu { x, y, items, hover: None, moved: false, opened_at: (x, y) });
+    }
+
+    pub fn open_prefs(&mut self, mut families: Vec<String>, current: &str) {
+        if !current.is_empty() && !families.iter().any(|f| f == current) {
+            families.insert(0, current.to_string());
+        }
+        self.overlay = Overlay::Prefs(Prefs { sel: 0, families, current: current.to_string(), dirty: false, status: String::new(), hover: None });
+    }
+
+    pub fn open_about(&mut self, info: Vec<(String, String)>) {
+        if self.icon.is_none() {
+            self.icon = crate::graphics::decode(ICON_PNG);
+        }
+        self.overlay = Overlay::About(About { info });
+    }
+
+    pub fn open_manual(&mut self) {
+        self.overlay = Overlay::Manual(Manual::new(Self::manual_cols(&self.geo), prefer_korean()));
+    }
+
+    fn manual_cols(g: &Geo) -> usize {
+        let d = Self::dialog_rect(g, 92, 1000);
+        ((d.rect.w - 4 * g.cw) / g.cw).max(20) as usize
+    }
+
+    fn menu_geo(&self, m: &Menu) -> MenuGeo {
+        let g = self.geo;
+        let item_h = g.ch + (10.0 * g.sc) as i32;
+        let sep_h = (9.0 * g.sc) as i32;
+        let pad = (6.0 * g.sc) as i32;
+        let lw = m.items.iter().map(|i| text_w(&i.label, g.cw)).max().unwrap_or(0);
+        let sw = m.items.iter().map(|i| text_w(&i.shortcut, g.cw)).max().unwrap_or(0);
+        let w = lw + sw + g.cw * 6 + pad * 2;
+        let h: i32 = m.items.iter().map(|i| if i.is_sep() { sep_h } else { item_h }).sum::<i32>() + pad * 2;
+        let x = m.x.min(g.w - w - 2).max(2);
+        let y = if m.y + h > g.h { (m.y - h).max(2) } else { m.y };
+        let mut rows = Vec::new();
+        let mut cy = y + pad;
+        for it in &m.items {
+            let ih = if it.is_sep() { sep_h } else { item_h };
+            rows.push(Rect { x: x + pad, y: cy, w: w - pad * 2, h: ih });
+            cy += ih;
+        }
+        MenuGeo { rect: Rect { x, y, w, h }, rows }
+    }
+
+    /// Centered dialog `cols` cells wide (at most), `want_h` px high (at most).
+    fn dialog_rect(g: &Geo, cols: i32, want_h: i32) -> Dialog {
+        let margin = (24.0 * g.sc) as i32;
+        let w = (cols * g.cw).min(g.w - margin * 2).max(g.cw * 20);
+        let head = g.ch * 2 + (8.0 * g.sc) as i32;
+        let h = want_h.min(g.h - margin * 2).max(head + g.ch * 3);
+        let rect = Rect { x: (g.w - w) / 2, y: (g.h - h) / 2, w, h };
+        let s = g.ch + (6.0 * g.sc) as i32;
+        let close = Rect { x: rect.x + rect.w - s - (10.0 * g.sc) as i32, y: rect.y + (head - s) / 2, w: s, h: s };
+        Dialog { rect, head, close }
+    }
+
+    fn prefs_layout(&self) -> (Dialog, Vec<Rect>, Vec<(Rect, Cmd, &'static str)>) {
+        let g = self.geo;
+        let n = fields().len() as i32;
+        let row_h0 = (g.ch as f32 * 1.85) as i32;
+        let foot = g.ch * 3;
+        let probe = Self::dialog_rect(&g, 66, 0);
+        let want = probe.head + row_h0 * n + foot + g.ch;
+        let d = Self::dialog_rect(&g, 66, want);
+        let row_h = ((d.rect.h - d.head - foot - g.ch) / n).min(row_h0).max(g.ch + 2);
+        let mut rows = Vec::new();
+        let mut y = d.rect.y + d.head + g.ch / 2;
+        for _ in 0..n {
+            rows.push(Rect { x: d.rect.x + g.cw * 2, y, w: d.rect.w - g.cw * 4, h: row_h });
+            y += row_h;
+        }
+        let by = d.rect.y + d.rect.h - foot + g.ch / 2;
+        let bh = g.ch * 2;
+        let labels: [(&str, Cmd); 4] = [("설정 파일 편집", Cmd::EditConfig), ("기본값으로", Cmd::ResetConfig), ("닫기", Cmd::Act(Action::None)), ("저장", Cmd::SaveConfig)];
+        let mut buttons = Vec::new();
+        let mut x = d.rect.x + g.cw * 2;
+        for (i, (l, c)) in labels.into_iter().enumerate() {
+            let bw = text_w(l, g.cw) + g.cw * 3;
+            if i == 2 {
+                // right-aligned group: [닫기] [저장]
+                let save_w = text_w("저장", g.cw) + g.cw * 3;
+                x = d.rect.x + d.rect.w - g.cw * 2 - save_w - g.cw - bw;
+            }
+            buttons.push((Rect { x, y: by, w: bw, h: bh }, c, l));
+            x += bw + g.cw;
+        }
+        (d, rows, buttons)
+    }
+
+    /// Value box of a preferences row and its "‹" / "›" (or "−" / "+") hot spots.
+    fn value_box(&self, row: Rect) -> (Rect, Rect, Rect) {
+        let g = self.geo;
+        let bw = (g.cw * 30).min(row.w / 2 + g.cw * 4);
+        let b = Rect { x: row.x + row.w - bw, y: row.y + (row.h - (g.ch + 8)) / 2, w: bw, h: g.ch + 8 };
+        let s = g.cw * 3;
+        (b, Rect { w: s, ..b }, Rect { x: b.x + b.w - s, w: s, ..b })
+    }
+
+    fn about_layout(&self) -> (Dialog, Rect, Rect) {
+        let g = self.geo;
+        let n = match &self.overlay {
+            Overlay::About(a) => a.info.len() as i32,
+            _ => 0,
+        };
+        let icon = g.ch * 5;
+        let want = g.ch * 2 + icon + g.ch * 5 + n * (g.ch + 6) + g.ch * 5;
+        let d = Self::dialog_rect(&g, 64, want);
+        let bh = g.ch * 2;
+        let by = d.rect.y + d.rect.h - bh - g.ch;
+        let mw = text_w("매뉴얼 보기", g.cw) + g.cw * 3;
+        let manual = Rect { x: d.rect.x + d.rect.w / 2 - mw - g.cw / 2, y: by, w: mw, h: bh };
+        let cw = text_w("닫기", g.cw) + g.cw * 3;
+        let close = Rect { x: d.rect.x + d.rect.w / 2 + g.cw / 2, y: by, w: cw, h: bh };
+        (d, manual, close)
+    }
+
+    fn manual_layout(&self) -> (Dialog, Rect) {
+        let g = self.geo;
+        let d = Self::dialog_rect(&g, 92, 100_000);
+        let body = Rect { x: d.rect.x + g.cw * 2, y: d.rect.y + d.head, w: d.rect.w - g.cw * 4, h: d.rect.h - d.head - g.ch };
+        (d, body)
+    }
+
+    // ---- events --------------------------------------------------------------
+
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
+        match &mut self.overlay {
+            Overlay::Menu(_) => {
+                let Overlay::Menu(m) = &self.overlay else { unreachable!() };
+                let geo = self.menu_geo(m);
+                let hit = geo.rows.iter().position(|r| r.contains(x, y)).filter(|&i| m.items[i].cmd.is_some());
+                let Overlay::Menu(m) = &mut self.overlay else { unreachable!() };
+                if (x - m.opened_at.0).abs() > 4 || (y - m.opened_at.1).abs() > 4 {
+                    m.moved = true;
+                }
+                let changed = hit != m.hover;
+                m.hover = hit;
+                changed
+            }
+            Overlay::Prefs(p) => {
+                p.hover = Some((x, y));
+                true
+            }
+            Overlay::None => false,
+            _ => true,
+        }
+    }
+
+    pub fn mouse_down(&mut self, x: i32, y: i32, right: bool, cfg: &mut Config) -> UiResult {
+        match &self.overlay {
+            Overlay::None => UiResult::Ignored,
+            Overlay::Menu(m) => {
+                let geo = self.menu_geo(m);
+                if !geo.rect.contains(x, y) {
+                    self.close();
+                    return UiResult::Handled;
+                }
+                match geo.rows.iter().position(|r| r.contains(x, y)).and_then(|i| m.items[i].cmd.clone()) {
+                    Some(c) if !right => {
+                        self.close();
+                        UiResult::Cmd(c)
+                    }
+                    _ => UiResult::Handled,
+                }
+            }
+            Overlay::Prefs(_) => self.prefs_click(x, y, cfg),
+            Overlay::About(_) => {
+                let (d, manual, close) = self.about_layout();
+                if manual.contains(x, y) {
+                    self.open_manual();
+                } else if close.contains(x, y) || d.close.contains(x, y) || !d.rect.contains(x, y) {
+                    self.close();
+                }
+                UiResult::Handled
+            }
+            Overlay::Manual(_) => {
+                let (d, _) = self.manual_layout();
+                if d.close.contains(x, y) || !d.rect.contains(x, y) {
+                    self.close();
+                }
+                UiResult::Handled
+            }
+        }
+    }
+
+    pub fn mouse_up(&mut self, x: i32, y: i32) -> UiResult {
+        // press on a menu button, drag to an item, release: select it
+        if let Overlay::Menu(m) = &self.overlay {
+            if m.moved {
+                let geo = self.menu_geo(m);
+                if let Some(c) = geo.rows.iter().position(|r| r.contains(x, y)).and_then(|i| m.items[i].cmd.clone()) {
+                    self.close();
+                    return UiResult::Cmd(c);
+                }
+            }
+            return UiResult::Handled;
+        }
+        if self.is_open() {
+            UiResult::Handled
+        } else {
+            UiResult::Ignored
+        }
+    }
+
+    pub fn wheel(&mut self, lines: isize) -> bool {
+        let rows = self.geo_rows();
+        match &mut self.overlay {
+            Overlay::Manual(m) => {
+                m.scroll(-lines, rows);
+                true
+            }
+            Overlay::None => false,
+            _ => true,
+        }
+    }
+
+    fn geo_rows(&self) -> usize {
+        let (_, body) = self.manual_layout();
+        (body.h / self.geo.ch).max(1) as usize
+    }
+
+    pub fn key(&mut self, k: &Key, cfg: &mut Config) -> UiResult {
+        let rows = self.geo_rows();
+        match &mut self.overlay {
+            Overlay::None => UiResult::Ignored,
+            Overlay::Menu(m) => {
+                let n = m.items.len();
+                let step = |from: Option<usize>, d: isize, m: &Menu| -> Option<usize> {
+                    let mut i = from.map(|i| i as isize).unwrap_or(if d > 0 { -1 } else { n as isize });
+                    for _ in 0..n {
+                        i = (i + d).rem_euclid(n as isize);
+                        if m.items[i as usize].cmd.is_some() {
+                            return Some(i as usize);
+                        }
+                    }
+                    None
+                };
+                match k {
+                    Key::Named(Named::Escape) => self.close(),
+                    Key::Named(Named::Down) => m.hover = step(m.hover, 1, m),
+                    Key::Named(Named::Up) => m.hover = step(m.hover, -1, m),
+                    Key::Named(Named::Enter) | Key::Named(Named::Space) => {
+                        if let Some(c) = m.hover.and_then(|i| m.items[i].cmd.clone()) {
+                            self.close();
+                            return UiResult::Cmd(c);
+                        }
+                    }
+                    _ => {}
+                }
+                UiResult::Handled
+            }
+            Overlay::Prefs(p) => {
+                let f = fields();
+                match k {
+                    Key::Named(Named::Escape) => self.close(),
+                    Key::Named(Named::Down) => p.sel = (p.sel + 1) % f.len(),
+                    Key::Named(Named::Up) => p.sel = (p.sel + f.len() - 1) % f.len(),
+                    Key::Named(Named::Left) | Key::Named(Named::Right) | Key::Named(Named::Enter) | Key::Named(Named::Space) => {
+                        let d = if matches!(k, Key::Named(Named::Left)) { -1 } else { 1 };
+                        let field = f[p.sel];
+                        let a = change(cfg, field, d, &p.families);
+                        p.dirty = true;
+                        p.status.clear();
+                        return UiResult::Changed(a);
+                    }
+                    Key::Char('s') => return UiResult::Cmd(Cmd::SaveConfig),
+                    _ => {}
+                }
+                UiResult::Handled
+            }
+            Overlay::About(_) => {
+                match k {
+                    Key::Char('m') | Key::Named(Named::F(1)) => self.open_manual(),
+                    _ => self.close(),
+                }
+                UiResult::Handled
+            }
+            Overlay::Manual(m) => {
+                let page = rows.saturating_sub(1).max(1) as isize;
+                match k {
+                    Key::Named(Named::Escape) | Key::Char('q') => self.close(),
+                    Key::Named(Named::Down) | Key::Char('j') | Key::Named(Named::Enter) => m.scroll(1, rows),
+                    Key::Named(Named::Up) | Key::Char('k') => m.scroll(-1, rows),
+                    Key::Named(Named::PageDown) | Key::Named(Named::Space) | Key::Char('f') => m.scroll(page, rows),
+                    Key::Named(Named::PageUp) | Key::Char('b') => m.scroll(-page, rows),
+                    Key::Named(Named::Home) | Key::Char('g') => m.top = 0,
+                    Key::Named(Named::End) => m.scroll(isize::MAX / 2, rows),
+                    Key::Char('l') => *m = Manual::new(m.cols, !m.korean),
+                    _ => {}
+                }
+                UiResult::Handled
+            }
+        }
+    }
+
+    pub fn set_status(&mut self, s: String, saved: bool) {
+        if let Overlay::Prefs(p) = &mut self.overlay {
+            p.status = s;
+            if saved {
+                p.dirty = false;
+            }
+        }
+    }
+
+    fn prefs_click(&mut self, x: i32, y: i32, cfg: &mut Config) -> UiResult {
+        let (d, rows, buttons) = self.prefs_layout();
+        if d.close.contains(x, y) || !d.rect.contains(x, y) {
+            self.close();
+            return UiResult::Handled;
+        }
+        for (r, c, _) in &buttons {
+            if r.contains(x, y) {
+                if *c == Cmd::Act(Action::None) {
+                    self.close();
+                    return UiResult::Handled;
+                }
+                return UiResult::Cmd(c.clone());
+            }
+        }
+        let f = fields();
+        for (i, r) in rows.iter().enumerate() {
+            if !r.contains(x, y) {
+                continue;
+            }
+            let (b, dec, _) = self.value_box(*r);
+            let Overlay::Prefs(p) = &mut self.overlay else { unreachable!() };
+            p.sel = i;
+            if !b.contains(x, y) && !is_toggle(f[i]) {
+                return UiResult::Handled;
+            }
+            let delta = if dec.contains(x, y) && !is_toggle(f[i]) { -1 } else { 1 };
+            let a = change(cfg, f[i], delta, &p.families);
+            p.dirty = true;
+            p.status.clear();
+            return UiResult::Changed(a);
+        }
+        UiResult::Handled
+    }
+
+    // ---- drawing ---------------------------------------------------------------
+
+    pub fn draw(&self, pal: &Palette, cfg: &Config) -> Option<Layer> {
+        let g = self.geo;
+        let mut l = Layer::default();
+        let panel = mix(pal.bg, pal.fg, 0.07);
+        let border = mix(pal.bg, pal.fg, 0.22);
+        let dim = pal.tab_inactive_text;
+        let r = 10.0 * g.sc;
+        match &self.overlay {
+            Overlay::None => return None,
+            Overlay::Menu(m) => {
+                let geo = self.menu_geo(m);
+                shadowed_panel(&mut l, geo.rect, panel, border, 8.0 * g.sc, g.sc);
+                for (i, (it, row)) in m.items.iter().zip(&geo.rows).enumerate() {
+                    if it.is_sep() {
+                        l.quad(Rect { x: row.x + g.cw / 2, y: row.y + row.h / 2, w: row.w - g.cw, h: 1 }, rgba(border), 0.0);
+                        continue;
+                    }
+                    let enabled = it.cmd.is_some();
+                    let hot = m.hover == Some(i);
+                    if hot {
+                        l.quad(*row, rgba(mix(panel, pal.cursor, 0.85)), 5.0 * g.sc);
+                    }
+                    let c = if hot { pal.bg } else if enabled { pal.fg } else { dim };
+                    let ty = row.y + (row.h - g.ch) / 2;
+                    push_label(&mut l, &it.label, row.x + g.cw, ty, g.cw, 200, rgba(c), false);
+                    if !it.shortcut.is_empty() {
+                        let sw = text_w(&it.shortcut, g.cw);
+                        push_label(&mut l, &it.shortcut, row.x + row.w - g.cw - sw, ty, g.cw, 200, rgba(if hot { pal.bg } else { dim }), false);
+                    }
+                }
+            }
+            Overlay::Prefs(p) => {
+                dim_backdrop(&mut l, &g, pal);
+                let (d, rows, buttons) = self.prefs_layout();
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, "환경설정");
+                let f = fields();
+                for (i, (field, row)) in f.iter().zip(&rows).enumerate() {
+                    let ty = row.y + (row.h - g.ch) / 2;
+                    if p.sel == i {
+                        l.quad(*row, rgba(mix(panel, pal.fg, 0.06)), 6.0 * g.sc);
+                        l.quad(Rect { x: row.x, y: row.y + row.h / 4, w: (3.0 * g.sc) as i32, h: row.h / 2 }, rgba(pal.cursor), 1.5 * g.sc);
+                    }
+                    push_label(&mut l, label(*field), row.x + g.cw, ty, g.cw, 40, rgba(pal.fg), false);
+                    let (b, dec, inc) = self.value_box(*row);
+                    if is_toggle(*field) {
+                        let on = value(cfg, *field, &p.families) == "켜짐";
+                        let sw = Rect { x: b.x + b.w - g.cw * 5, y: b.y + (b.h - g.ch) / 2 + 1, w: g.cw * 4, h: g.ch - 2 };
+                        l.quad(sw, rgba(if on { pal.cursor } else { border }), sw.h as f32 / 2.0);
+                        let k = sw.h - (4.0 * g.sc) as i32;
+                        let kx = if on { sw.x + sw.w - k - (2.0 * g.sc) as i32 } else { sw.x + (2.0 * g.sc) as i32 };
+                        l.top_quad(Rect { x: kx, y: sw.y + (sw.h - k) / 2, w: k, h: k }, rgba(if on { pal.bg } else { pal.fg }), k as f32 / 2.0);
+                        let t = if on { "켜짐" } else { "꺼짐" };
+                        push_label(&mut l, t, sw.x - g.cw - text_w(t, g.cw), ty, g.cw, 8, rgba(dim), false);
+                        continue;
+                    }
+                    let hov = |r: Rect| p.hover.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
+                    l.quad(b, rgba(mix(pal.bg, pal.fg, 0.03)), 6.0 * g.sc);
+                    outline(&mut l, b, rgba(border), 6.0 * g.sc);
+                    let numeric = matches!(field, Field::FontSize | Field::LineHeight | Field::Padding);
+                    let (a, z) = if numeric { ("−", "+") } else { ("‹", "›") };
+                    for (hs, s) in [(dec, a), (inc, z)] {
+                        if hov(hs) {
+                            l.quad(hs, alpha(pal.fg, 30), 6.0 * g.sc);
+                        }
+                        push_label(&mut l, s, hs.x + g.cw, ty, g.cw, 2, rgba(pal.cursor), true);
+                    }
+                    let mut v = value(cfg, *field, &p.families);
+                    if *field == Field::Font && cfg.font_family.is_empty() {
+                        v = format!("{} (자동)", p.current);
+                    }
+                    let max = ((b.w - g.cw * 7) / g.cw).max(1) as usize;
+                    let vw = text_w(&v, g.cw).min(max as i32 * g.cw);
+                    push_label(&mut l, &v, b.x + (b.w - vw) / 2, ty, g.cw, max, rgba(pal.fg), false);
+                    if matches!(field, Field::Renderer | Field::Decorations) {
+                        let note = "다시 시작 후";
+                        push_label(&mut l, note, b.x - g.cw - text_w(note, g.cw), ty, g.cw, 20, rgba(dim), false);
+                    }
+                }
+                for (b, c, t) in &buttons {
+                    let primary = *c == Cmd::SaveConfig;
+                    let hov = p.hover.map(|(x, y)| b.contains(x, y)).unwrap_or(false);
+                    let fill = if primary && p.dirty { pal.cursor } else if hov { mix(panel, pal.fg, 0.14) } else { mix(panel, pal.fg, 0.07) };
+                    l.quad(*b, rgba(fill), 7.0 * g.sc);
+                    if !(primary && p.dirty) {
+                        outline(&mut l, *b, rgba(border), 7.0 * g.sc);
+                    }
+                    let tc = if primary && p.dirty { pal.bg } else { pal.fg };
+                    push_label(&mut l, t, b.x + (b.w - text_w(t, g.cw)) / 2, b.y + (b.h - g.ch) / 2, g.cw, 20, rgba(tc), primary);
+                }
+                let status = if !p.status.is_empty() {
+                    p.status.clone()
+                } else if p.dirty {
+                    "바뀐 설정은 바로 적용됩니다 · 저장하면 다음 실행에도 유지됩니다".into()
+                } else {
+                    "↑↓ 항목 이동 · ←→ 값 바꾸기 · S 저장 · Esc 닫기".into()
+                };
+                let sy = d.rect.y + d.rect.h - g.ch * 3 - g.ch / 2;
+                push_label(&mut l, &status, d.rect.x + g.cw * 2, sy, g.cw, ((d.rect.w - g.cw * 4) / g.cw) as usize, rgba(dim), false);
+            }
+            Overlay::About(a) => {
+                dim_backdrop(&mut l, &g, pal);
+                let (d, manual, close) = self.about_layout();
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, "Lumora 정보");
+                let icon = g.ch * 5;
+                let mut y = d.rect.y + d.head + g.ch / 2;
+                if let Some(img) = &self.icon {
+                    l.images.push(ImageDraw { img: img.clone(), x: d.rect.x + (d.rect.w - icon) / 2, y, w: icon, h: icon, clip: d.rect });
+                }
+                y += icon + g.ch / 2;
+                let center = |l: &mut Layer, s: &str, y: i32, c: [u8; 3], bold: bool| {
+                    push_label(l, s, d.rect.x + (d.rect.w - text_w(s, g.cw)) / 2, y, g.cw, 200, rgba(c), bold);
+                };
+                center(&mut l, "Lumora", y, pal.fg, true);
+                y += g.ch + 4;
+                center(&mut l, &format!("버전 {}", env!("CARGO_PKG_VERSION")), y, dim, false);
+                y += g.ch + 4;
+                center(&mut l, "macOS · Linux 용 GPU 가속 터미널", y, pal.fg, false);
+                y += g.ch * 3 / 2;
+                let kw = a.info.iter().map(|(k, _)| text_w(k, g.cw)).max().unwrap_or(0);
+                let kx = d.rect.x + g.cw * 3;
+                for (k, v) in &a.info {
+                    push_label(&mut l, k, kx + kw - text_w(k, g.cw), y, g.cw, 40, rgba(dim), false);
+                    let max = ((d.rect.x + d.rect.w - g.cw * 3 - (kx + kw + g.cw * 2)) / g.cw).max(4) as usize;
+                    push_label(&mut l, v, kx + kw + g.cw * 2, y, g.cw, max, rgba(pal.fg), false);
+                    y += g.ch + 6;
+                }
+                for (b, t, primary) in [(manual, "매뉴얼 보기", false), (close, "닫기", true)] {
+                    l.quad(b, rgba(if primary { pal.cursor } else { mix(panel, pal.fg, 0.07) }), 7.0 * g.sc);
+                    if !primary {
+                        outline(&mut l, b, rgba(border), 7.0 * g.sc);
+                    }
+                    push_label(&mut l, t, b.x + (b.w - text_w(t, g.cw)) / 2, b.y + (b.h - g.ch) / 2, g.cw, 20, rgba(if primary { pal.bg } else { pal.fg }), primary);
+                }
+            }
+            Overlay::Manual(m) => {
+                dim_backdrop(&mut l, &g, pal);
+                let (d, body) = self.manual_layout();
+                dialog_frame(&mut l, &d, &g, pal, panel, border, r, if m.korean { "Lumora 매뉴얼" } else { "Lumora Manual" });
+                let rows = (body.h / g.ch).max(1) as usize;
+                let hint = format!("{}/{} · ↑↓ PgUp PgDn 휠 · L {} · Esc 닫기", (m.top + rows).min(m.lines.len()), m.lines.len(), if m.korean { "English" } else { "한국어" });
+                push_label(&mut l, &hint, d.close.x - g.cw - text_w(&hint, g.cw), d.rect.y + (d.head - g.ch) / 2, g.cw, 80, rgba(dim), false);
+                let code_bg = rgba(mix(panel, pal.bg, 0.6));
+                for (k, line) in m.lines.iter().skip(m.top).take(rows).enumerate() {
+                    let y = body.y + k as i32 * g.ch;
+                    let (c, bold) = match line.style {
+                        Style::H1 => (pal.cursor, true),
+                        Style::H2 => (pal.ansi[12], true),
+                        Style::Code => (pal.ansi[10], false),
+                        _ => (pal.fg, false),
+                    };
+                    match line.style {
+                        Style::Code => l.quad(Rect { x: body.x - g.cw / 2, y, w: body.w + g.cw, h: g.ch }, code_bg, 0.0),
+                        Style::Rule => {
+                            l.quad(Rect { x: body.x, y: y + g.ch / 2, w: body.w, h: 1 }, rgba(border), 0.0);
+                            continue;
+                        }
+                        Style::H1 => l.quad(Rect { x: body.x, y: y + g.ch - 2, w: body.w, h: 1 }, rgba(border), 0.0),
+                        _ => {}
+                    }
+                    for (u, s, em) in &line.segs {
+                        let col = if *em { pal.cursor } else { c };
+                        push_label(&mut l, s, body.x + u * g.cw / 10, y, g.cw, 400, rgba(col), bold || *em);
+                    }
+                }
+                // scroll bar
+                if m.lines.len() > rows {
+                    let track = Rect { x: d.rect.x + d.rect.w - (8.0 * g.sc) as i32, y: body.y, w: (4.0 * g.sc) as i32, h: body.h };
+                    let th = ((rows as f32 / m.lines.len() as f32) * track.h as f32).max(g.ch as f32) as i32;
+                    let pos = m.top as f32 / (m.lines.len() - rows) as f32;
+                    l.top_quad(Rect { y: track.y + ((track.h - th) as f32 * pos) as i32, h: th, ..track }, alpha(pal.fg, 90), track.w as f32 / 2.0);
+                }
+            }
+        }
+        Some(l)
+    }
+}
+
+fn shadowed_panel(l: &mut Layer, r: Rect, fill: [u8; 3], border: [u8; 3], radius: f32, sc: f32) {
+    for k in 1..=4 {
+        let o = (k as f32 * 2.0 * sc) as i32;
+        l.quad(Rect { x: r.x - o / 2, y: r.y - o / 2 + o / 2, w: r.w + o, h: r.h + o }, [0, 0, 0, 22], radius + o as f32);
+    }
+    l.quad(r, rgba(border), radius);
+    l.quad(Rect { x: r.x + 1, y: r.y + 1, w: r.w - 2, h: r.h - 2 }, rgba(fill), (radius - 1.0).max(0.0));
+}
+
+fn outline(l: &mut Layer, r: Rect, c: [u8; 4], radius: f32) {
+    // a rounded outline: border-colored quad under a slightly smaller one is not
+    // possible without knowing the fill, so draw four thin edges instead
+    let _ = radius;
+    for q in [Rect { x: r.x + 3, h: 1, w: r.w - 6, ..r }, Rect { x: r.x + 3, y: r.y + r.h - 1, h: 1, w: r.w - 6 }, Rect { y: r.y + 3, w: 1, h: r.h - 6, ..r }, Rect { x: r.x + r.w - 1, y: r.y + 3, w: 1, h: r.h - 6 }] {
+        l.over.push(crate::scene::Quad { x: q.x, y: q.y, w: q.w, h: q.h, color: [c[0], c[1], c[2], 110], radius: 0.0 });
+    }
+}
+
+fn dim_backdrop(l: &mut Layer, g: &Geo, pal: &Palette) {
+    let _ = pal;
+    l.quad(Rect { x: 0, y: 0, w: g.w, h: g.h }, [0, 0, 0, 110], 0.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dialog_frame(l: &mut Layer, d: &Dialog, g: &Geo, pal: &Palette, panel: [u8; 3], border: [u8; 3], r: f32, title: &str) {
+    shadowed_panel(l, d.rect, panel, border, r, g.sc);
+    l.quad(Rect { x: d.rect.x + 1, y: d.rect.y + d.head, w: d.rect.w - 2, h: 1 }, rgba(border), 0.0);
+    push_label(l, title, d.rect.x + g.cw * 2, d.rect.y + (d.head - g.ch) / 2, g.cw, 40, rgba(pal.fg), true);
+    crate::scene::cross(l, d.close, rgba(pal.tab_inactive_text), g.sc);
+}
+
+// ---- preferences model ---------------------------------------------------------
+
+fn label(f: Field) -> &'static str {
+    match f {
+        Field::Theme => "색 테마",
+        Field::Font => "글꼴",
+        Field::FontSize => "글자 크기",
+        Field::LineHeight => "줄 간격",
+        Field::Padding => "안쪽 여백",
+        Field::Cursor => "커서 모양",
+        Field::Scrollback => "스크롤백 줄 수",
+        Field::BoldBright => "굵은 글자를 밝은 색으로",
+        Field::CopySelect => "선택하면 바로 복사",
+        Field::OptionAlt => "Option 키를 Alt 로",
+        Field::Renderer => "그리기 방식",
+        Field::Decorations => "창 테두리",
+    }
+}
+
+fn is_toggle(f: Field) -> bool {
+    matches!(f, Field::BoldBright | Field::CopySelect)
+}
+
+const SCROLLBACK: [usize; 6] = [1_000, 5_000, 10_000, 20_000, 50_000, 100_000];
+const CURSORS: [(&str, &str); 3] = [("block", "블록"), ("bar", "막대"), ("underline", "밑줄")];
+const OPT_ALT: [(&str, &str); 4] = [("left", "왼쪽 Option"), ("right", "오른쪽 Option"), ("both", "양쪽"), ("none", "쓰지 않음")];
+const RENDERERS: [(&str, &str); 3] = [("auto", "자동 (GPU → CPU)"), ("gpu", "GPU"), ("cpu", "CPU")];
+const DECOR: [(&str, &str); 3] = [("auto", "자동"), ("system", "시스템 제목 표시줄"), ("lumora", "Lumora 탭 막대")];
+
+fn pick<'a>(list: &'a [(&'a str, &'a str)], cur: &str) -> usize {
+    list.iter().position(|(k, _)| *k == cur).unwrap_or(0)
+}
+
+fn value(cfg: &Config, f: Field, families: &[String]) -> String {
+    let _ = families;
+    match f {
+        Field::Theme => {
+            if cfg.colors.is_some() {
+                "사용자 지정 [colors]".into()
+            } else {
+                crate::config::Theme::find(&cfg.theme).name.to_string()
+            }
+        }
+        Field::Font => cfg.font_family.first().cloned().unwrap_or_else(|| "자동".into()),
+        Field::FontSize => format!("{}", cfg.font_size),
+        Field::LineHeight => format!("{:.2}", cfg.line_height),
+        Field::Padding => format!("{}", cfg.padding),
+        Field::Cursor => CURSORS[pick(&CURSORS, &cfg.cursor_style)].1.into(),
+        Field::Scrollback => format!("{} 줄", cfg.scrollback_lines),
+        Field::BoldBright => if cfg.bold_is_bright { "켜짐" } else { "꺼짐" }.into(),
+        Field::CopySelect => if cfg.copy_on_select { "켜짐" } else { "꺼짐" }.into(),
+        Field::OptionAlt => OPT_ALT[pick(&OPT_ALT, &cfg.macos_option_as_alt)].1.into(),
+        Field::Renderer => RENDERERS[pick(&RENDERERS, &cfg.renderer)].1.into(),
+        Field::Decorations => DECOR[pick(&DECOR, &cfg.window_decorations)].1.into(),
+    }
+}
+
+fn cycle(n: usize, cur: usize, d: i32) -> usize {
+    (cur as i32 + d).rem_euclid(n as i32) as usize
+}
+
+fn change(cfg: &mut Config, f: Field, d: i32, families: &[String]) -> Apply {
+    match f {
+        Field::Theme => {
+            let cur = if cfg.colors.is_some() { THEMES.len() - 1 } else { THEMES.iter().position(|t| t.id == cfg.theme).unwrap_or(0) };
+            cfg.colors = None;
+            cfg.theme = THEMES[cycle(THEMES.len(), cur, d)].id.into();
+            Apply::Colors
+        }
+        Field::Font => {
+            if families.is_empty() {
+                return Apply::Other;
+            }
+            let cur = cfg.font_family.first().and_then(|f| families.iter().position(|x| x == f));
+            let next = match cur {
+                Some(i) => cycle(families.len(), i, d),
+                None => if d > 0 { 0 } else { families.len() - 1 },
+            };
+            let fam = families[next].clone();
+            cfg.font_family.retain(|f| *f != fam);
+            if cfg.font_family.is_empty() {
+                cfg.font_family.push(fam);
+            } else {
+                cfg.font_family[0] = fam;
+            }
+            Apply::Fonts
+        }
+        Field::FontSize => {
+            cfg.font_size = (cfg.font_size + d as f32).clamp(6.0, 48.0);
+            Apply::Fonts
+        }
+        Field::LineHeight => {
+            cfg.line_height = ((cfg.line_height + d as f32 * 0.05) * 100.0).round() / 100.0;
+            cfg.line_height = cfg.line_height.clamp(0.9, 2.0);
+            Apply::Fonts
+        }
+        Field::Padding => {
+            cfg.padding = (cfg.padding as i32 + d * 2).clamp(0, 40) as u32;
+            Apply::Layout
+        }
+        Field::Cursor => {
+            cfg.cursor_style = CURSORS[cycle(3, pick(&CURSORS, &cfg.cursor_style), d)].0.into();
+            Apply::Colors
+        }
+        Field::Scrollback => {
+            let cur = SCROLLBACK.iter().position(|&n| n >= cfg.scrollback_lines).unwrap_or(2);
+            cfg.scrollback_lines = SCROLLBACK[cycle(SCROLLBACK.len(), cur, d)];
+            Apply::Other
+        }
+        Field::BoldBright => {
+            cfg.bold_is_bright = !cfg.bold_is_bright;
+            Apply::Colors
+        }
+        Field::CopySelect => {
+            cfg.copy_on_select = !cfg.copy_on_select;
+            Apply::Other
+        }
+        Field::OptionAlt => {
+            cfg.macos_option_as_alt = OPT_ALT[cycle(4, pick(&OPT_ALT, &cfg.macos_option_as_alt), d)].0.into();
+            Apply::Restart
+        }
+        Field::Renderer => {
+            cfg.renderer = RENDERERS[cycle(3, pick(&RENDERERS, &cfg.renderer), d)].0.into();
+            Apply::Restart
+        }
+        Field::Decorations => {
+            cfg.window_decorations = DECOR[cycle(3, pick(&DECOR, &cfg.window_decorations), d)].0.into();
+            Apply::Restart
+        }
+    }
+}
+
+// ---- manual ------------------------------------------------------------------------
+
+impl Manual {
+    fn new(cols: usize, korean: bool) -> Manual {
+        Manual { top: 0, lines: layout_markdown(if korean { MANUAL_KO } else { MANUAL_EN }, cols), cols, korean }
+    }
+
+    fn scroll(&mut self, d: isize, rows: usize) {
+        let max = self.lines.len().saturating_sub(rows) as isize;
+        self.top = (self.top as isize + d).clamp(0, max.max(0)) as usize;
+    }
+}
+
+/// Split `**bold**` and `` `code` `` spans (both shown emphasized).
+fn spans(s: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut em = false;
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        let toggle = if c == '`' {
+            true
+        } else if c == '*' && it.peek() == Some(&'*') {
+            it.next();
+            true
+        } else {
+            false
+        };
+        if toggle {
+            if !cur.is_empty() {
+                out.push((std::mem::take(&mut cur), em));
+            }
+            em = !em;
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        out.push((cur, em));
+    }
+    out
+}
+
+fn units(s: &str) -> i32 {
+    s.chars().map(ui_units).sum()
+}
+
+/// Lay out spans starting at `start` units, wrapping at `width` units;
+/// continuation lines start at `indent` units.
+fn wrap(segs: Vec<(String, bool)>, width: i32, start: i32, indent: i32, style: Style, out: &mut Vec<MLine>) {
+    // words keep their trailing space
+    let mut words: Vec<(String, bool)> = Vec::new();
+    for (s, em) in segs {
+        let mut w = String::new();
+        for c in s.chars() {
+            w.push(c);
+            if c == ' ' {
+                words.push((std::mem::take(&mut w), em));
+            }
+        }
+        if !w.is_empty() {
+            words.push((w, em));
+        }
+    }
+    let mut line: Vec<(i32, String, bool)> = Vec::new();
+    let mut x = start;
+    for (w, em) in words {
+        let ww = units(w.trim_end());
+        if x + ww > width && x > indent {
+            out.push(MLine { style, segs: std::mem::take(&mut line) });
+            x = indent;
+        }
+        if ww > width - x {
+            // a very long word: break by characters
+            let mut piece = String::new();
+            let mut px = x;
+            for c in w.chars() {
+                let u = ui_units(c);
+                if x + u > width && !piece.is_empty() {
+                    line.push((px, std::mem::take(&mut piece), em));
+                    out.push(MLine { style, segs: std::mem::take(&mut line) });
+                    x = indent;
+                    px = x;
+                }
+                piece.push(c);
+                x += u;
+            }
+            line.push((px, piece, em));
+            continue;
+        }
+        let wu = units(&w);
+        line.push((x, w, em));
+        x += wu;
+    }
+    out.push(MLine { style, segs: line });
+}
+
+fn blank(out: &mut Vec<MLine>) {
+    out.push(MLine { style: Style::Text, segs: Vec::new() });
+}
+
+fn layout_markdown(src: &str, cols: usize) -> Vec<MLine> {
+    let width = cols as i32 * 10;
+    let mut out = Vec::new();
+    let mut in_code = false;
+    let mut table: Vec<Vec<String>> = Vec::new();
+    let flush_table = |table: &mut Vec<Vec<String>>, out: &mut Vec<MLine>| {
+        if table.is_empty() {
+            return;
+        }
+        let n = table.iter().map(|r| r.len()).max().unwrap_or(0);
+        let mut widths = vec![0i32; n];
+        for r in table.iter() {
+            for (i, c) in r.iter().enumerate() {
+                let w: i32 = spans(c).iter().map(|(s, _)| units(s)).sum();
+                widths[i] = widths[i].max(w);
+            }
+        }
+        // columns start at fixed positions; the last column wraps
+        let mut starts = vec![0i32; n];
+        for i in 1..n {
+            starts[i] = (starts[i - 1] + widths[i - 1] + 20).min(width / 2 + 10 * i as i32);
+        }
+        for (ri, r) in table.iter().enumerate() {
+            let mut line: Vec<(i32, String, bool)> = Vec::new();
+            let mut extra: Vec<MLine> = Vec::new();
+            for (i, c) in r.iter().enumerate() {
+                let sp: Vec<(String, bool)> = spans(c).into_iter().map(|(s, e)| (s, e || ri == 0)).collect();
+                let mut tmp = Vec::new();
+                wrap(sp, if i + 1 == n { width } else { starts.get(i + 1).copied().unwrap_or(width) - 10 }, starts[i], starts[i], Style::Text, &mut tmp);
+                let mut it = tmp.into_iter();
+                if let Some(first) = it.next() {
+                    line.extend(first.segs);
+                }
+                extra.extend(it);
+            }
+            out.push(MLine { style: Style::Text, segs: line });
+            out.extend(extra);
+        }
+        blank(out);
+        table.clear();
+    };
+    for raw in src.lines() {
+        let line = raw.trim_end();
+        if line.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            wrap(vec![(line.to_string(), false)], width, 20, 40, Style::Code, &mut out);
+            continue;
+        }
+        if line.starts_with('|') {
+            let cells: Vec<String> = line.trim_matches('|').split('|').map(|c| c.trim().to_string()).collect();
+            if cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')) {
+                continue; // separator row
+            }
+            table.push(cells);
+            continue;
+        }
+        flush_table(&mut table, &mut out);
+        if line.starts_with('<') || line.starts_with("[English]") || line.starts_with("[한국어]") {
+            continue; // html (logo) and language switch lines
+        }
+        if let Some(h) = line.strip_prefix("# ") {
+            wrap(vec![(h.to_string(), false)], width, 0, 0, Style::H1, &mut out);
+            blank(&mut out);
+        } else if let Some(h) = line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) {
+            if out.last().map(|l: &MLine| !l.segs.is_empty()).unwrap_or(false) {
+                blank(&mut out);
+            }
+            wrap(vec![(format!("■ {}", h), false)], width, 0, 20, Style::H2, &mut out);
+        } else if line == "---" {
+            out.push(MLine { style: Style::Rule, segs: Vec::new() });
+        } else if let Some(b) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let mut segs = vec![("  • ".to_string(), false)];
+            segs.extend(spans(b));
+            wrap(segs, width, 0, 40, Style::Text, &mut out);
+        } else if line.trim_start().starts_with("- ") {
+            let ind = (line.len() - line.trim_start().len()) as i32 * 10;
+            let mut segs = vec![("    ◦ ".to_string(), false)];
+            segs.extend(spans(&line.trim_start()[2..]));
+            wrap(segs, width, ind, ind + 60, Style::Text, &mut out);
+        } else {
+            wrap(spans(line), width, 0, 0, Style::Text, &mut out);
+        }
+    }
+    flush_table(&mut table, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_split() {
+        let s = spans("a **b** `c` d");
+        assert_eq!(s, vec![("a ".into(), false), ("b".into(), true), (" ".into(), false), ("c".into(), true), (" d".into(), false)]);
+    }
+
+    #[test]
+    fn manual_wraps_to_width() {
+        for (doc, cols) in [(MANUAL_KO, 20), (MANUAL_KO, 40), (MANUAL_KO, 90), (MANUAL_EN, 30), (MANUAL_EN, 90)] {
+            for l in layout_markdown(doc, cols) {
+                for (x, s, _) in &l.segs {
+                    let end = x + units(s.trim_end());
+                    assert!(end <= cols as i32 * 10, "{} > {} in {:?}", end, cols * 10, s);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prefs_cycle() {
+        let mut c = Config::default();
+        change(&mut c, Field::Theme, 1, &[]);
+        assert_eq!(c.theme, THEMES[1].id);
+        change(&mut c, Field::Theme, -2, &[]);
+        assert_eq!(c.theme, THEMES[THEMES.len() - 1].id);
+        let fams = vec!["A".to_string(), "B".to_string()];
+        change(&mut c, Field::Font, 1, &fams);
+        assert_eq!(c.font_family, vec!["A".to_string()]);
+        change(&mut c, Field::Font, 1, &fams);
+        assert_eq!(c.font_family, vec!["B".to_string()]);
+        assert_eq!(change(&mut c, Field::Renderer, 1, &[]), Apply::Restart);
+        assert_eq!(c.renderer, "gpu");
+    }
+
+    #[test]
+    fn menu_keys_skip_separators() {
+        let mut ui = Ui::new();
+        ui.set_geo(800, 600, 8, 16, 1.0);
+        ui.open_menu(10, 10, vec![MenuItem::new("a", String::new(), Cmd::EditConfig), MenuItem::sep(), MenuItem::new("b", String::new(), Cmd::SaveConfig)]);
+        let mut c = Config::default();
+        ui.key(&Key::Named(Named::Down), &mut c);
+        ui.key(&Key::Named(Named::Down), &mut c);
+        match ui.key(&Key::Named(Named::Enter), &mut c) {
+            UiResult::Cmd(Cmd::SaveConfig) => {}
+            _ => panic!("expected b"),
+        }
+        assert!(!ui.is_open());
+    }
+}

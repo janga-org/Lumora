@@ -1,5 +1,7 @@
 # Third-party notices
 
+[English](THIRD-PARTY-NOTICES.md) · [한국어](THIRD-PARTY-NOTICES.ko.md)
+
 Lumora is built on these Rust crates (direct dependencies). Each is used under
 the license shown; the full texts ship with the crates' sources on crates.io.
 Transitive dependencies use MIT, Apache-2.0, Zlib, BSD, BSL-1.0 or Unlicense
@@ -24,6 +26,7 @@ terms; run `cargo metadata` for the complete list.
 | dirs | 6 | MIT OR Apache-2.0 | https://github.com/soc/dirs-rs |
 | log | 0.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | env_logger | 0.11 | MIT OR Apache-2.0 | https://github.com/rust-cli/env_logger |
+| muda (macOS only) | 0.22 | MIT OR Apache-2.0 | https://github.com/tauri-apps/muda |
 
 Fonts are not bundled: Lumora loads fonts installed on the system.
 

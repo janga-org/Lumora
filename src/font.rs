@@ -46,6 +46,8 @@ pub struct Fonts {
     baseline: f32,
     /// Bumped whenever cached bitmaps become invalid (size change).
     pub generation: u64,
+    /// Family name of the primary face.
+    pub family: String,
 }
 
 fn primary_candidates() -> &'static [&'static str] {
@@ -115,10 +117,12 @@ impl Fonts {
                 }
             }
         }
+        let mut family = primary_family.clone().unwrap_or_default();
         if fonts.is_empty() {
             // Any monospace face at all.
             let id = db.query(&Query { families: &[Family::Monospace], ..Query::default() }).ok_or("no usable font found")?;
             fonts.push(load_face(&db, id).ok_or("cannot load font")?);
+            family = db.face(id).and_then(|f| f.families.first().map(|n| n.0.clone())).unwrap_or_default();
         }
         if let Some(fam) = &primary_family {
             for (i, (b, it)) in [(true, false), (false, true), (true, true)].into_iter().enumerate() {
@@ -166,9 +170,18 @@ impl Fonts {
             cell_h: 1,
             baseline: 0.0,
             generation: 0,
+            family,
         };
         me.set_size(px);
         Ok(me)
+    }
+
+    /// Installed monospaced font families, sorted.
+    pub fn monospace_families(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.db.faces().filter(|f| f.monospaced).filter_map(|f| f.families.first().map(|n| n.0.clone())).collect();
+        v.sort_by_key(|s| s.to_lowercase());
+        v.dedup();
+        v
     }
 
     pub fn set_size(&mut self, px: f32) {

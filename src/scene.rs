@@ -38,12 +38,29 @@ pub struct ImageDraw {
     pub clip: Rect,
 }
 
-pub struct Frame {
-    pub clear: Rgba,
+/// One drawing layer: background quads, images, text, then foreground quads.
+#[derive(Default)]
+pub struct Layer {
     pub under: Vec<Quad>,
     pub images: Vec<ImageDraw>,
     pub glyphs: Vec<GlyphDraw>,
     pub over: Vec<Quad>,
+}
+
+impl Layer {
+    pub fn quad(&mut self, r: Rect, color: Rgba, radius: f32) {
+        self.under.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, color, radius });
+    }
+
+    pub fn top_quad(&mut self, r: Rect, color: Rgba, radius: f32) {
+        self.over.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, color, radius });
+    }
+}
+
+/// Layers are drawn in order; later layers cover earlier ones (menus, dialogs).
+pub struct Frame {
+    pub clear: Rgba,
+    pub layers: Vec<Layer>,
 }
 
 #[derive(Clone)]
@@ -66,10 +83,11 @@ pub struct Palette {
 impl Palette {
     pub fn from_config(c: &Config) -> Palette {
         let d = crate::config::Colors::default();
+        let cc = c.colors();
         let col = |s: &str, def: &str| parse_hex(s).or_else(|| parse_hex(def)).unwrap_or([0, 0, 0]);
         let mut ansi = [[0u8; 3]; 256];
         for i in 0..16 {
-            let user = c.colors.palette.get(i).map(|s| s.as_str()).unwrap_or("");
+            let user = cc.palette.get(i).map(|s| s.as_str()).unwrap_or("");
             ansi[i] = col(user, &d.palette[i]);
         }
         let steps = [0u8, 95, 135, 175, 215, 255];
@@ -80,7 +98,6 @@ impl Palette {
             let v = 8 + i as u8 * 10;
             ansi[232 + i] = [v, v, v];
         }
-        let cc = &c.colors;
         Palette {
             fg: col(&cc.foreground, &d.foreground),
             bg: col(&cc.background, &d.background),
@@ -113,11 +130,15 @@ impl Palette {
     }
 }
 
-fn rgba(c: [u8; 3]) -> Rgba {
+pub fn rgba(c: [u8; 3]) -> Rgba {
     [c[0], c[1], c[2], 255]
 }
 
-fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+pub fn alpha(c: [u8; 3], a: u8) -> Rgba {
+    [c[0], c[1], c[2], a]
+}
+
+pub fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let f = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
 }
@@ -129,6 +150,12 @@ pub struct SceneInput<'a> {
     pub preedit: &'a str,
     /// Device scale factor (for rounded corners etc.).
     pub scale: f32,
+    /// Mouse position (for hover highlights).
+    pub hover: Option<(i32, i32)>,
+    /// Where a dragged tab / pane would land.
+    pub drop_hint: Option<Rect>,
+    /// Tab being dragged (drawn lifted) and the pointer x.
+    pub dragging_tab: Option<(usize, i32)>,
 }
 
 pub fn build(inp: &SceneInput) -> Frame {
@@ -136,26 +163,89 @@ pub fn build(inp: &SceneInput) -> Frame {
     let pal = inp.pal;
     let m = mux.metrics;
     let (cw, ch) = (m.cell_w, m.cell_h);
-    let mut f = Frame { clear: rgba(pal.bg), under: Vec::new(), images: Vec::new(), glyphs: Vec::new(), over: Vec::new() };
+    let mut f = Layer::default();
+    let sc = inp.scale;
+    let hover = |r: Rect| inp.hover.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
 
     // ---- tab bar ---------------------------------------------------------
     if let Some(bar) = mux.layout.tab_bar {
-        f.under.push(Quad { x: bar.x, y: bar.y, w: bar.w, h: bar.h, color: rgba(pal.tab_bar), radius: 0.0 });
-        let inset = (3.0 * inp.scale).round() as i32;
+        f.quad(bar, rgba(pal.tab_bar), 0.0);
+        f.top_quad(Rect { y: bar.y + bar.h - 1, h: 1, ..bar }, rgba(mix(pal.tab_bar, pal.split, 0.6)), 0.0);
+        let inset = (3.0 * sc).round() as i32;
         for (r, i) in &mux.layout.tabs {
             let active = *i == mux.active_tab;
             let tab = &mux.tabs[*i];
             let title = mux.panes.get(&tab.active).map(|p| p.title()).unwrap_or_default();
-            let pill = Rect { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2, h: r.h - inset * 2 };
-            if active {
-                f.under.push(Quad { x: pill.x, y: pill.y, w: pill.w, h: pill.h, color: rgba(pal.tab_active), radius: 6.0 * inp.scale });
-                f.over.push(Quad { x: pill.x + pill.w / 4, y: pill.y + pill.h - (2.0 * inp.scale) as i32, w: pill.w / 2, h: (2.0 * inp.scale).max(1.0) as i32, color: rgba(pal.cursor), radius: 1.0 * inp.scale });
+            let mut r = *r;
+            let lifted = inp.dragging_tab.map(|(d, _)| d == *i).unwrap_or(false);
+            if let Some((_, px)) = inp.dragging_tab.filter(|_| lifted) {
+                r.x = px - r.w / 2;
             }
+            let pill = Rect { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2, h: r.h - inset * 2 };
+            let hovered = hover(r);
+            if active || lifted {
+                f.quad(pill, rgba(pal.tab_active), 6.0 * sc);
+                f.top_quad(Rect { x: pill.x + pill.w / 4, y: pill.y + pill.h - (2.0 * sc) as i32, w: pill.w / 2, h: (2.0 * sc).max(1.0) as i32 }, rgba(pal.cursor), 1.0 * sc);
+            } else if hovered {
+                f.quad(pill, rgba(mix(pal.tab_bar, pal.tab_active, 0.55)), 6.0 * sc);
+            }
+            let panes = tab.panes().len();
             let color = if active { pal.fg } else { pal.tab_inactive_text };
-            let label = format!("{}  {}", i + 1, title);
-            let max_cells = ((pill.w - cw) / cw).max(1) as usize;
+            let label = if panes > 1 { format!("{}  {}  ⧉{}", i + 1, title, panes) } else { format!("{}  {}", i + 1, title) };
+            let close = crate::mux::tab_close_rect(r);
+            let show_close = (active || hovered) && mux.tabs.len() > 0;
+            let text_w = if show_close { close.x - pill.x - cw / 2 } else { pill.w - cw };
+            let max_cells = (text_w / cw).max(1) as usize;
             let text_y = r.y + (r.h - ch) / 2;
-            push_text(&mut f, &label, pill.x + cw / 2, text_y, cw, max_cells, rgba(color), active);
+            push_label(&mut f, &label, pill.x + cw / 2, text_y, cw, max_cells, rgba(color), active);
+            if show_close {
+                if hover(close) {
+                    f.quad(close, alpha(pal.fg, 40), close.w as f32 / 2.0);
+                }
+                cross(&mut f, close, alpha(color, 230), sc);
+            }
+        }
+        // "+" and "≡" buttons
+        for (btn, plus) in [(mux.layout.new_tab_button, true), (mux.layout.menu_button, false)] {
+            let Some(b) = btn else { continue };
+            let s = (b.h as f32 * 0.62) as i32;
+            let inner = Rect { x: b.x + (b.w - s) / 2, y: b.y + (b.h - s) / 2, w: s, h: s };
+            if hover(b) {
+                f.quad(inner, alpha(pal.fg, 34), 5.0 * sc);
+            }
+            let c = rgba(if hover(b) { pal.fg } else { pal.tab_inactive_text });
+            let t = (1.5 * sc).round().max(1.0) as i32;
+            let l = s * 5 / 9;
+            let (cx, cy) = (inner.x + s / 2, inner.y + s / 2);
+            if plus {
+                f.top_quad(Rect { x: cx - l / 2, y: cy - t / 2, w: l, h: t }, c, t as f32 / 2.0);
+                f.top_quad(Rect { x: cx - t / 2, y: cy - l / 2, w: t, h: l }, c, t as f32 / 2.0);
+            } else {
+                for k in -1..=1 {
+                    f.top_quad(Rect { x: cx - l / 2, y: cy - t / 2 + k * l * 2 / 5, w: l, h: t }, c, t as f32 / 2.0);
+                }
+            }
+        }
+        // window buttons drawn by Lumora (Linux "lumora" decorations)
+        for (b, kind) in &mux.layout.window_buttons {
+            let hov = hover(*b);
+            let close = *kind == crate::mux::WinButton::Close;
+            if hov {
+                f.quad(*b, if close { [214, 64, 64, 255] } else { alpha(pal.fg, 34) }, 0.0);
+            }
+            let c = rgba(if hov { if close { [255, 255, 255] } else { pal.fg } } else { pal.tab_inactive_text });
+            let s = (b.h as f32 * 0.30) as i32;
+            let icon = Rect { x: b.x + (b.w - s) / 2, y: b.y + (b.h - s) / 2, w: s, h: s };
+            let t = sc.round().max(1.0) as i32;
+            match kind {
+                crate::mux::WinButton::Minimize => f.top_quad(Rect { y: icon.y + s / 2, h: t, ..icon }, c, 0.0),
+                crate::mux::WinButton::Maximize => {
+                    for q in [Rect { h: t, ..icon }, Rect { y: icon.y + s - t, h: t, ..icon }, Rect { w: t, ..icon }, Rect { x: icon.x + s - t, w: t, ..icon }] {
+                        f.top_quad(q, c, 0.0);
+                    }
+                }
+                crate::mux::WinButton::Close => cross(&mut f, icon, c, sc),
+            }
         }
     }
 
@@ -364,13 +454,86 @@ pub fn build(inp: &SceneInput) -> Frame {
         }
     }
 
+    let grab = (4.0 * sc) as i32;
     for d in &mux.layout.dividers {
-        f.over.push(Quad { x: d.x, y: d.y, w: d.w, h: d.h, color: rgba(pal.split), radius: 0.0 });
+        let r = d.rect;
+        let near = inp.hover.map(|(x, y)| Rect { x: r.x - grab, y: r.y - grab, w: r.w + grab * 2, h: r.h + grab * 2 }.contains(x, y)).unwrap_or(false);
+        if near && inp.drop_hint.is_none() {
+            let t = (3.0 * sc) as i32;
+            let hr = match d.dir {
+                crate::mux::SplitDir::Horizontal => Rect { x: r.x + r.w / 2 - t / 2, w: t, ..r },
+                crate::mux::SplitDir::Vertical => Rect { y: r.y + r.h / 2 - t / 2, h: t, ..r },
+            };
+            f.top_quad(hr, rgba(pal.cursor), t as f32 / 2.0);
+        } else {
+            f.top_quad(r, rgba(pal.split), 0.0);
+        }
     }
-    f
+
+    if let Some(h) = inp.drop_hint {
+        f.top_quad(h, alpha(pal.cursor, 46), 8.0 * sc);
+        let t = (2.0 * sc) as i32;
+        for q in [Rect { h: t, ..h }, Rect { y: h.y + h.h - t, h: t, ..h }, Rect { w: t, ..h }, Rect { x: h.x + h.w - t, w: t, ..h }] {
+            f.top_quad(q, alpha(pal.cursor, 200), 0.0);
+        }
+    }
+    Frame { clear: rgba(pal.bg), layers: vec![f] }
 }
 
-fn push_text(f: &mut Frame, s: &str, x: i32, y: i32, cw: i32, max_cells: usize, color: Rgba, bold: bool) {
+/// An "×" drawn from small squares along both diagonals.
+pub fn cross(f: &mut Layer, r: Rect, c: Rgba, sc: f32) {
+    let n = r.w.max(4);
+    let t = (1.4 * sc).max(1.0);
+    let (x0, y0) = (r.x as f32 + r.w as f32 * 0.28, r.y as f32 + r.h as f32 * 0.28);
+    let len = r.w as f32 * 0.44;
+    for k in 0..=n {
+        let p = k as f32 / n as f32 * len;
+        for (x, y) in [(x0 + p, y0 + p), (x0 + len - p, y0 + p)] {
+            f.over.push(Quad { x: (x - t / 2.0).round() as i32, y: (y - t / 2.0).round() as i32, w: t.round() as i32, h: t.round() as i32, color: c, radius: t / 2.0 });
+        }
+    }
+}
+
+/// Advance of a character in UI text, in tenths of a cell: wide (CJK)
+/// characters are set closer than in the terminal grid, which reads better.
+pub fn ui_units(c: char) -> i32 {
+    match c.width().unwrap_or(0) {
+        0 => 0,
+        2 => 17,
+        _ => 10,
+    }
+}
+
+/// Width of UI text in pixels.
+pub fn label_w(s: &str, cw: i32) -> i32 {
+    s.chars().map(ui_units).sum::<i32>() * cw / 10
+}
+
+/// UI text (menus, dialogs, tab titles): like `push_text` but with
+/// tighter CJK spacing. `max_cells` limits the width (an ellipsis ends it).
+pub fn push_label(f: &mut Layer, s: &str, x: i32, y: i32, cw: i32, max_cells: usize, color: Rgba, bold: bool) {
+    let max = max_cells as i32 * 10;
+    let total: i32 = s.chars().map(ui_units).sum();
+    let mut used = 0;
+    for c in s.chars() {
+        let u = ui_units(c);
+        if u == 0 {
+            continue;
+        }
+        if total > max && used + u + 10 > max {
+            f.glyphs.push(GlyphDraw { x: x + used * cw / 10, y, key: GlyphKey { c: '…', bold, italic: false }, color });
+            break;
+        }
+        if c != ' ' {
+            // wide glyphs are centered in two cells; pull them back to the pen
+            let off = if u == 17 { cw * 3 / 20 } else { 0 };
+            f.glyphs.push(GlyphDraw { x: x + used * cw / 10 - off, y, key: GlyphKey { c, bold, italic: false }, color });
+        }
+        used += u;
+    }
+}
+
+pub fn push_text(f: &mut Layer, s: &str, x: i32, y: i32, cw: i32, max_cells: usize, color: Rgba, bold: bool) {
     let mut used = 0usize;
     let total: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
     let mut px = x;

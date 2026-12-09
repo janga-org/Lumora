@@ -70,6 +70,19 @@ pub enum Action {
     ClearScrollback,
     ToggleFullscreen,
     Quit,
+    /// Open the preferences window.
+    Preferences,
+    /// Show the manual.
+    Manual,
+    /// About Lumora.
+    About,
+    /// Open the menu.
+    Menu,
+    /// Move the focused pane out of its split into a new tab.
+    DetachPane,
+    /// Merge the current tab into the previous one (side by side).
+    MergeTab,
+    SelectAll,
     None,
 }
 
@@ -100,6 +113,13 @@ impl Action {
             "clear_scrollback" => ClearScrollback,
             "toggle_fullscreen" => ToggleFullscreen,
             "quit" => Quit,
+            "preferences" => Preferences,
+            "manual" => Manual,
+            "about" => About,
+            "menu" => Menu,
+            "detach_pane" => DetachPane,
+            "merge_tab" => MergeTab,
+            "select_all" => SelectAll,
             "none" => None,
             t if t.starts_with("tab_") => Tab(t[4..].parse().ok().filter(|n| (1..=9).contains(n))?),
             _ => return Option::None,
@@ -132,6 +152,7 @@ fn parse_key_name(s: &str) -> Option<Key> {
         "delete" => Key::Named(Named::Delete),
         "space" => Key::Named(Named::Space),
         "plus" => Key::Char('+'),
+        "comma" => Key::Char(','),
         "minus" => Key::Char('-'),
         f if f.len() >= 2 && f.starts_with('f') && f[1..].chars().all(|c| c.is_ascii_digit()) => Key::Named(Named::F(f[1..].parse().ok()?)),
         c if c.chars().count() == 1 => Key::Char(c.chars().next()?.to_ascii_lowercase()),
@@ -194,6 +215,11 @@ pub fn default_bindings() -> Vec<Binding> {
             ("super+k", "clear_scrollback"),
             ("super+ctrl+f", "toggle_fullscreen"),
             ("super+q", "quit"),
+            ("super+,", "preferences"),
+            ("f1", "manual"),
+            ("super+shift+t", "detach_pane"),
+            ("super+shift+m", "merge_tab"),
+            ("super+a", "select_all"),
         ]
     } else {
         &[
@@ -222,6 +248,13 @@ pub fn default_bindings() -> Vec<Binding> {
             ("shift+pagedown", "scroll_page_down"),
             ("ctrl+shift+k", "clear_scrollback"),
             ("f11", "toggle_fullscreen"),
+            ("ctrl+shift+,", "preferences"),
+            ("ctrl+shift+p", "preferences"),
+            ("f1", "manual"),
+            ("ctrl+shift+n", "detach_pane"),
+            ("ctrl+shift+m", "merge_tab"),
+            ("ctrl+shift+a", "select_all"),
+            ("f10", "menu"),
         ]
     };
     let mut v: Vec<Binding> = list.iter().filter_map(|(k, a)| parse_binding(k, a)).collect();
@@ -249,6 +282,70 @@ pub fn bindings(user: &[KeyBinding]) -> Vec<Binding> {
 
 pub fn lookup(bindings: &[Binding], mods: Mods, key: &Key) -> Option<Action> {
     bindings.iter().find(|b| b.mods == mods && &b.key == key).map(|b| b.action)
+}
+
+/// The first key bound to `a` (that is not shadowed), for menus.
+pub fn binding_for(bindings: &[Binding], a: Action) -> Option<&Binding> {
+    bindings.iter().find(|b| b.action == a && lookup(bindings, b.mods, &b.key) == Some(a))
+}
+
+/// Human-readable shortcut, e.g. "⌘⇧D" (macOS) or "Ctrl+Shift+D".
+pub fn shortcut_label(bindings: &[Binding], a: Action) -> String {
+    let Some(b) = binding_for(bindings, a) else { return String::new() };
+    let key = match &b.key {
+        Key::Char(c) => c.to_ascii_uppercase().to_string(),
+        Key::Named(n) => match n {
+            Named::Enter => "Enter".into(),
+            Named::Tab => "Tab".into(),
+            Named::Backspace => "⌫".into(),
+            Named::Escape => "Esc".into(),
+            Named::Up => "↑".into(),
+            Named::Down => "↓".into(),
+            Named::Left => "←".into(),
+            Named::Right => "→".into(),
+            Named::Home => "Home".into(),
+            Named::End => "End".into(),
+            Named::PageUp => "PgUp".into(),
+            Named::PageDown => "PgDn".into(),
+            Named::Insert => "Ins".into(),
+            Named::Delete => "Del".into(),
+            Named::Space => "Space".into(),
+            Named::F(n) => format!("F{}", n),
+        },
+    };
+    let m = b.mods;
+    if cfg!(target_os = "macos") {
+        let mut s = String::new();
+        if m.ctrl {
+            s.push('⌃');
+        }
+        if m.alt {
+            s.push('⌥');
+        }
+        if m.shift {
+            s.push('⇧');
+        }
+        if m.sup {
+            s.push('⌘');
+        }
+        s + &key
+    } else {
+        let mut parts = Vec::new();
+        if m.ctrl {
+            parts.push("Ctrl");
+        }
+        if m.alt {
+            parts.push("Alt");
+        }
+        if m.shift {
+            parts.push("Shift");
+        }
+        if m.sup {
+            parts.push("Super");
+        }
+        parts.push(&key);
+        parts.join("+")
+    }
 }
 
 /// Encode a named key for the application.

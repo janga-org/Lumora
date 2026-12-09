@@ -1,0 +1,183 @@
+[English](MANUAL.md) · [한국어](MANUAL.ko.md)
+
+# Lumora Manual
+
+Lumora is a GPU-accelerated terminal for macOS and Linux (x86_64, arm64 and riscv64). It has tabs and split panes, mouse-driven tab merging and splitting, inline images (Kitty, iTerm2, Sixel), Tektronix 4010/4014 and ReGIS vector graphics, and a Linux framebuffer mode that runs without X11 or Wayland.
+
+## 1. Getting started
+
+- macOS: move `Lumora.app` to Applications and open it.
+- Linux: copy `lumora-linux-<arch>` to a folder on your `PATH` as `lumora` and run it.
+- Lumora starts your login shell. Run another program with `lumora -e htop`.
+
+| Command | Meaning |
+| --- | --- |
+| `lumora` | Start the login shell |
+| `lumora -e program args…` | Run a program instead of the shell |
+| `lumora --config file` | Use another configuration file |
+| `lumora --renderer auto/gpu/cpu` | Choose the renderer (same as `LUMORA_RENDERER`) |
+| `lumora --fb [/dev/fb0]` | Linux framebuffer mode |
+| `lumora --print-config` | Print a commented default configuration |
+| `lumora -V` / `-h` | Version / help |
+
+## 2. The window
+
+- **Tab bar**: tabs sit side by side at the top. On macOS the bar is merged with the title bar, right of the window buttons.
+- **Tabs** show a number and a title; split tabs get a pane count such as `⧉2`. A close button `×` appears on hover.
+- **＋ button**: opens a new tab.
+- **≡ button**: opens the Lumora menu (new tab, splits, merge, font size, preferences, manual, about, quit).
+- **Split lines** between panes light up on hover; drag them to resize.
+
+## 3. Mouse
+
+| Action | Result |
+| --- | --- |
+| Click a tab | Switch to it |
+| Click a tab's `×`, or middle-click it | Close the tab |
+| Drag a tab sideways | Reorder tabs |
+| Drag a tab down onto a pane | **Merge**: its panes join the visible tab, on the side where you drop |
+| Right-click a tab | Tab menu (close, merge with left/right tab, move) |
+| Drag empty tab bar space | Move the window (double-click maximizes) |
+| Wheel over the tab bar | Switch tabs |
+| Drag a split line | Resize panes |
+| Drag in a pane | Select text (double-click word, triple-click line) |
+| Shift + click | Extend the selection / select while an app uses the mouse |
+| Ctrl+Shift + drag (also ⌘⌥ + drag on macOS) | **Move a pane**: drop it next to another pane, or on the tab bar to make it a new tab. Passing over a tab while dragging shows that tab, so panes can move between tabs |
+| Right-click in a pane | Pane menu (copy, paste, select all, split, move to new tab, close …) |
+| Middle-click | Paste |
+| Wheel | Scroll back (full-screen apps get arrow keys or mouse reports) |
+
+While dragging, the drop position is previewed as a highlighted rectangle. Dropping near an edge of a pane (left, right, top or bottom) takes that half.
+
+## 4. Keyboard shortcuts
+
+| Action | macOS | Linux |
+| --- | --- | --- |
+| New tab | ⌘T | Ctrl+Shift+T |
+| Close pane | ⌘W | Ctrl+Shift+W |
+| Close tab | ⌘⇧W | Ctrl+Shift+Q |
+| Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab | Ctrl+Tab, Ctrl+PgDn / PgUp |
+| Tab 1–9 | ⌘1 … ⌘9 | Alt+1 … Alt+9 |
+| Split left/right | ⌘D | Ctrl+Shift+D |
+| Split top/bottom | ⌘⇧D | Ctrl+Shift+E |
+| Next / previous pane | ⌘] / ⌘[ | Ctrl+Shift+] / [ |
+| Focus pane in a direction | ⌘⌥ arrows | Ctrl+Shift+arrows |
+| Move pane to a new tab | ⌘⇧T | Ctrl+Shift+N |
+| Merge tab with its neighbour | ⌘⇧M | Ctrl+Shift+M |
+| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
+| Select all | ⌘A | Ctrl+Shift+A |
+| Font bigger / smaller / reset | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Scroll a page | ⇧PgUp / ⇧PgDn | same |
+| Clear scrollback | ⌘K | Ctrl+Shift+K |
+| Full screen | ⌘⌃F | F11 |
+| Preferences | ⌘, | Ctrl+Shift+, or Ctrl+Shift+P |
+| Manual | F1 | F1 |
+| Open the menu | (menu bar) | F10 |
+| Quit | ⌘Q | close the window |
+
+Shortcuts follow key positions (US layout), so they work with any input source, Korean included. Change them with `[[keys]]` in the configuration (chapter 8).
+
+## 5. Menus
+
+- **macOS menu bar**: Lumora (about, preferences, edit/reload configuration, hide, quit) · Shell (new tab, splits, move to new tab, merge, close) · Edit (copy, paste, select all, clear scrollback) · View (font size, full screen) · Window · Help (manual).
+- **≡ menu / right-click menus** look the same on macOS, Linux and the framebuffer. Pick with the mouse, or with ↑↓ and Enter; Esc closes.
+
+## 6. Preferences
+
+Open with ⌘, (Linux Ctrl+Shift+,) or "Preferences…" in a menu. Changes apply at once; **Save** writes them to the configuration file so they persist.
+
+| Item | Values |
+| --- | --- |
+| Color theme | Lumora Dark · Lumora Light · Midnight · Ember · Forest · Paper |
+| Font | Installed monospaced fonts (Korean falls back to D2Coding, Apple SD Gothic Neo, Noto CJK automatically) |
+| Font size · line height · padding | −/＋ |
+| Cursor shape | block · bar · underline |
+| Scrollback lines | 1,000 to 100,000 |
+| Bold text in bright colors | on / off |
+| Copy on select | on / off |
+| Option as Alt (macOS) | left · right · both · none (after restart) |
+| Renderer | auto (GPU, else CPU) · GPU · CPU (after restart) |
+| Window decorations | auto · system title bar · Lumora tab bar (after restart) |
+
+Keys: ↑↓ move, ←→ change, S save, Esc close. Buttons: edit configuration file (opens `$EDITOR` in a new tab), defaults, close, save.
+
+## 7. Images and vector graphics
+
+- **Kitty graphics**: tools such as `kitty +kitten icat picture.png` work (PNG, RGB, RGBA, chunked transfer, delete).
+- **iTerm2 inline images**: `imgcat` and other tools using `ESC ] 1337 ; File=inline=1:…`.
+- **Sixel**: `img2sixel`, gnuplot `set term sixelgd`, and more.
+- **Tektronix 4010/4014**: entered with `CSI ? 38 h`, left with `ESC ETX`. Try gnuplot `set term tek40xx`.
+- **ReGIS**: P (position), V (vector), C (circle), T (text), S(E) (erase) and W(I(…)) (color) inside `ESC P p … ESC \`.
+
+Vector pictures are shown over the pane; when drawing has finished, any key or `clear` dismisses them.
+
+## 8. Configuration file
+
+Location: `~/.config/lumora/lumora.toml` (under `XDG_CONFIG_HOME` when set). `lumora --print-config > ~/.config/lumora/lumora.toml` writes a commented default. "Reload configuration" in the menu applies it without restarting.
+
+```toml
+theme = "midnight"              # lumora-dark lumora-light midnight ember forest paper
+font_family = ["JetBrains Mono", "D2Coding"]
+font_size = 15
+line_height = 1.15
+padding = 6
+cursor_style = "bar"            # block | bar | underline
+scrollback_lines = 20000
+copy_on_select = true
+renderer = "auto"               # auto | gpu | cpu
+window_decorations = "auto"     # auto | system | lumora
+macos_option_as_alt = "left"    # none | left | right | both
+shell = "/bin/zsh"
+fb_leader = "ctrl+b"            # framebuffer leader key
+fb_font_size = 0                # framebuffer font size in px, 0 = font_size
+fb_mouse = "/dev/input/mice"    # framebuffer mouse, "" = none
+
+[[keys]]
+key = "super+shift+enter"
+action = "split_vertical"
+```
+
+A `[colors]` table replaces the theme (foreground, background, cursor, cursor_text, selection_background, selection_foreground, tab_bar, tab_active, tab_inactive_text, split, and a 16-color palette).
+
+Action names: new_tab close_pane close_tab next_tab prev_tab tab_1 … tab_9 split_horizontal split_vertical next_pane prev_pane focus_left focus_right focus_up focus_down copy paste select_all font_bigger font_smaller font_reset scroll_page_up scroll_page_down clear_scrollback toggle_fullscreen preferences manual about menu detach_pane merge_tab quit none. Modifiers are super, ctrl, alt and shift.
+
+## 9. Linux framebuffer mode
+
+Run `lumora --fb` on a virtual console (Ctrl+Alt+F3 …) without X11 or Wayland. Everything is drawn as in the window (tab bar, menus, preferences, about, manual) and Lumora draws the mouse pointer itself.
+
+- Permissions: `/dev/fb0` needs the `video` group and `/dev/input/mice` the `input` group: `sudo usermod -aG video,input $USER`, then log in again.
+- Mouse: wheel mice (ImPS/2) scroll too. All mouse actions (dragging tabs, merging, resizing splits, menus) work as in the window.
+- Clipboard: a clipboard private to the framebuffer session.
+
+After the leader key (default Ctrl+B, like tmux):
+
+| Key | Action |
+| --- | --- |
+| c | New tab |
+| n · p | Next · previous tab |
+| 1 – 9 | Select tab |
+| % · " | Split left/right · top/bottom |
+| o · arrows | Next pane · focus in a direction |
+| x | Close pane |
+| ! | Move pane to a new tab |
+| & | Merge tab with its neighbour |
+| [ · ] | Scroll a page up · down |
+| + · - · 0 | Font bigger · smaller · reset |
+| , | Preferences |
+| ? | Manual |
+| i | About Lumora |
+| m | Menu |
+| q | Quit |
+| Ctrl+B again | Send Ctrl+B to the program |
+
+## 10. Troubleshooting
+
+- **Blank or broken window**: try `lumora --renderer cpu`. Without a GPU Lumora switches to the CPU renderer by itself.
+- **Korean (or other CJK) text shows boxes**: install D2Coding, Noto Sans CJK or Nanum fonts.
+- **No mouse in the framebuffer**: check the `input` group and the `fb_mouse` path.
+- **Configuration errors** are printed with the line at start-up and defaults are used. Saving keeps the previous file as `lumora.toml.bak`.
+- **Logs**: `RUST_LOG=info lumora` shows the renderer and GPU in use.
+
+## 11. About
+
+Lumora is MIT licensed. Libraries and their licenses are listed in THIRD-PARTY-NOTICES and under "About Lumora" in the menu.

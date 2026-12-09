@@ -10,6 +10,10 @@ pub trait Renderer {
     fn resize(&mut self, w: u32, h: u32);
     fn render(&mut self, frame: &Frame, fonts: &mut Fonts);
     fn name(&self) -> &'static str;
+    /// Description for the About window (e.g. "GPU · Metal · Apple M2").
+    fn info(&self) -> String {
+        self.name().to_uppercase()
+    }
 }
 
 /// Pick a renderer: "gpu", "cpu" or "auto" (GPU, falling back to CPU when

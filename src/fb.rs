@@ -1,10 +1,14 @@
 //! Linux framebuffer front end: draws on /dev/fbN with the CPU renderer and
 //! reads the keyboard from the controlling tty (a Linux virtual console).
 //!
-//! Tabs and splits are driven by a tmux-like leader key (default Ctrl+B):
+//! The mouse is read from /dev/input/mice (ImPS/2, with wheel) and drawn by
+//! Lumora; tabs, menus, preferences and drag and drop work as in the window.
+//!
+//! A tmux-like leader key (default Ctrl+B) drives everything from the keyboard:
 //!   c new tab · n / p next / previous tab · 1-9 select tab
 //!   % split left/right · " split top/bottom · o next pane · arrows focus
-//!   x close pane · [ / ] scroll page up / down · + / - font size · q quit
+//!   x close pane · ! pane to new tab · & merge tab · [ / ] scroll
+//!   + / - font size · , preferences · ? manual · i about · m menu · q quit
 //!   leader twice sends the leader key itself
 
 use std::fs::OpenOptions;
@@ -12,11 +16,11 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 
+use crate::app::{Button, Core, Geom, Pointer};
 use crate::config::Config;
-use crate::font::Fonts;
-use crate::mux::{Metrics, Mux, SpawnConfig, SplitDir};
+use crate::input::{Action, Key, Named};
 use crate::render::cpu;
-use crate::scene::{self, Palette, SceneInput};
+use crate::scene::{Layer, Quad};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
@@ -206,28 +210,172 @@ fn leader_byte(spec: &str) -> u8 {
     0x02
 }
 
-fn metrics(fb: &Framebuffer, fonts: &Fonts, cfg: &Config) -> Metrics {
-    let ch = fonts.cell_h as i32;
-    Metrics {
-        width: fb.var.xres as i32,
-        height: fb.var.yres as i32,
-        cell_w: fonts.cell_w as i32,
-        cell_h: ch,
-        padding: cfg.padding as i32,
-        tab_bar_h: ch + 8,
-        gap: 1,
-        bar_left: 0,
-        always_bar: false,
+/// PS/2 mouse from /dev/input/mice (switched to ImPS/2 for the wheel).
+struct Mouse {
+    file: std::fs::File,
+    wheel: bool,
+    buf: Vec<u8>,
+    buttons: u8,
+}
+
+struct MouseEvent {
+    dx: i32,
+    dy: i32,
+    wheel: i32,
+    /// (button, pressed)
+    changes: Vec<(Button, bool)>,
+}
+
+impl Mouse {
+    fn open(dev: &str) -> Option<Mouse> {
+        if dev.is_empty() {
+            return None;
+        }
+        let mut wheel = false;
+        let file = match OpenOptions::new().read(true).write(true).open(dev) {
+            Ok(mut f) => {
+                // "set sample rate 200, 100, 80" switches to ImPS/2, then ask the id
+                if f.write_all(&[0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2]).is_ok() {
+                    let mut reply = [0u8; 16];
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+                    if let Ok(n) = f.read(&mut reply) {
+                        wheel = reply[..n].iter().rev().find(|&&b| b != 0xfa) == Some(&3);
+                    }
+                }
+                f
+            }
+            Err(_) => OpenOptions::new().read(true).open(dev).ok()?,
+        };
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        Some(Mouse { file, wheel, buf: Vec::new(), buttons: 0 })
     }
+
+    fn read(&mut self) -> Vec<MouseEvent> {
+        let mut tmp = [0u8; 256];
+        while let Ok(n) = self.file.read(&mut tmp) {
+            if n == 0 {
+                break;
+            }
+            self.buf.extend_from_slice(&tmp[..n]);
+        }
+        let size = if self.wheel { 4 } else { 3 };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + size <= self.buf.len() {
+            let p = &self.buf[i..i + size];
+            if p[0] & 0x08 == 0 {
+                i += 1; // resynchronize: bit 3 is always set in the first byte
+                continue;
+            }
+            let dx = if p[0] & 0x10 != 0 { p[1] as i32 - 256 } else { p[1] as i32 };
+            let dy = if p[0] & 0x20 != 0 { p[2] as i32 - 256 } else { p[2] as i32 };
+            let wheel = if self.wheel { p[3] as i8 as i32 } else { 0 };
+            let b = p[0] & 0x07;
+            let mut changes = Vec::new();
+            for (bit, btn) in [(1u8, Button::Left), (2, Button::Right), (4, Button::Middle)] {
+                if (b ^ self.buttons) & bit != 0 {
+                    changes.push((btn, b & bit != 0));
+                }
+            }
+            self.buttons = b;
+            out.push(MouseEvent { dx, dy: -dy, wheel, changes });
+            i += size;
+        }
+        self.buf.drain(..i);
+        out
+    }
+}
+
+/// The mouse pointer, drawn on top of everything.
+fn pointer_layer(x: i32, y: i32, kind: Pointer, s: i32) -> Layer {
+    let mut l = Layer::default();
+    let q = |l: &mut Layer, x: i32, y: i32, w: i32, h: i32, c: [u8; 4]| l.over.push(Quad { x, y, w, h, color: c, radius: 0.0 });
+    let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    match kind {
+        Pointer::Text => {
+            q(&mut l, x - s, y - 8 * s, 3 * s, 16 * s, black);
+            q(&mut l, x - 3 * s, y - 9 * s, 7 * s, 3 * s, black);
+            q(&mut l, x - 3 * s, y + 6 * s, 7 * s, 3 * s, black);
+            q(&mut l, x, y - 7 * s, s, 14 * s, white);
+            q(&mut l, x - 2 * s, y - 8 * s, 5 * s, s, white);
+            q(&mut l, x - 2 * s, y + 7 * s, 5 * s, s, white);
+        }
+        _ => {
+            // classic arrow: a white triangle with a black outline
+            let h = 16;
+            for r in 0..h {
+                let w = (r * 2 / 3 + 1).min(11);
+                q(&mut l, x, y + r * s, (w + 1) * s, s, black);
+            }
+            for r in 1..h - 1 {
+                let w = (r * 2 / 3).min(10) - 1;
+                if w > 0 {
+                    q(&mut l, x + s, y + r * s, w * s, s, white);
+                }
+            }
+        }
+    }
+    l
+}
+
+/// Parse console input into keys for menus / dialogs.
+fn parse_keys(input: &[u8]) -> Vec<Key> {
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < input.len() {
+        let b = input[i];
+        if b == 0x1b {
+            let rest = &input[i + 1..];
+            let (k, used) = match rest {
+                [b'[', b'A', ..] | [b'O', b'A', ..] => (Some(Named::Up), 3),
+                [b'[', b'B', ..] | [b'O', b'B', ..] => (Some(Named::Down), 3),
+                [b'[', b'C', ..] | [b'O', b'C', ..] => (Some(Named::Right), 3),
+                [b'[', b'D', ..] | [b'O', b'D', ..] => (Some(Named::Left), 3),
+                [b'[', b'H', ..] => (Some(Named::Home), 3),
+                [b'[', b'F', ..] => (Some(Named::End), 3),
+                [b'[', b'1', b'~', ..] => (Some(Named::Home), 4),
+                [b'[', b'4', b'~', ..] => (Some(Named::End), 4),
+                [b'[', b'5', b'~', ..] => (Some(Named::PageUp), 4),
+                [b'[', b'6', b'~', ..] => (Some(Named::PageDown), 4),
+                [b'[', b'[', b'A', ..] => (Some(Named::F(1)), 4),
+                [b'[', ..] => {
+                    // skip any other CSI sequence
+                    let end = rest.iter().skip(1).position(|c| (0x40..=0x7e).contains(c)).map(|p| p + 3).unwrap_or(rest.len() + 1);
+                    (None, end)
+                }
+                _ => (Some(Named::Escape), 1),
+            };
+            if let Some(k) = k {
+                v.push(Key::Named(k));
+            }
+            i += used;
+            continue;
+        }
+        let k = match b {
+            b'\r' | b'\n' => Key::Named(Named::Enter),
+            b'\t' => Key::Named(Named::Tab),
+            b' ' => Key::Named(Named::Space),
+            0x7f | 0x08 => Key::Named(Named::Backspace),
+            0x21..=0x7e => Key::Char((b as char).to_ascii_lowercase()),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        v.push(k);
+        i += 1;
+    }
+    v
 }
 
 pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result<(), String> {
     let mut fb = Framebuffer::open(dev)?;
-    let px = if cfg.fb_font_size > 0.0 { cfg.fb_font_size } else { cfg.font_size };
-    let mut font_px = px;
-    let mut fonts = Fonts::new(&cfg.font_family, px, cfg.line_height)?;
-    let pal = Palette::from_config(&cfg);
     let leader = leader_byte(&cfg.fb_leader);
+    let mut mouse = Mouse::open(&cfg.fb_mouse);
+    if mouse.is_none() && !cfg.fb_mouse.is_empty() {
+        log::warn!("no mouse: cannot open {} (add yourself to the 'input' group)", cfg.fb_mouse);
+    }
 
     // self-pipe used by pty reader threads to wake the main loop
     let mut fds = [0; 2];
@@ -248,31 +396,56 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
         })
     };
 
-    let spawn = SpawnConfig { program: program.clone(), args, scrollback: cfg.scrollback_lines, fg: pal.fg, bg: pal.bg };
-    let mut mux = Mux::new(spawn, wake, metrics(&fb, &fonts, &cfg));
-    mux.new_tab().map_err(|e| format!("cannot start {}: {}", program, e))?;
+    let (w, h) = (fb.var.xres as usize, fb.var.yres as usize);
+    // fb_font_size renders the UI at that pixel size without touching font_size
+    let scale = if cfg.fb_font_size > 0.0 { cfg.fb_font_size / cfg.font_size.max(1.0) } else { 1.0 };
+    let geom = Geom { width: w as i32, height: h as i32, scale, bar_left: 0.0, always_bar: true, window_buttons: false };
+    let mut core = Core::new(cfg, program, args, wake, geom)?;
+    core.renderer_info = format!("CPU · 프레임버퍼 {} ({}x{}, {}bpp)", dev, w, h, fb.var.bits_per_pixel);
 
     let _console = Console::enter();
-    let (w, h) = (fb.var.xres as usize, fb.var.yres as usize);
     let mut scratch = vec![0u32; w * h];
     let mut prev: Vec<u32> = Vec::new();
     let mut leader_pending = false;
     let mut dirty = true;
     let mut stdin = std::io::stdin();
     let mut buf = [0u8; 4096];
+    let mut clipboard = String::new();
+    let (mut mx, mut my) = (w as i32 / 2, h as i32 / 2);
+    let mut show_pointer = false;
+    let psize = ((h as f32 / 720.0).round() as i32).max(1);
 
     loop {
+        // carry out requests from the core
+        let out = core.take_out();
+        if out.quit {
+            break;
+        }
+        if let Some(c) = out.copy {
+            clipboard = c;
+        }
+        if out.paste && !clipboard.is_empty() {
+            core.paste(&clipboard.clone());
+        }
+        if out.redraw {
+            dirty = true;
+        }
         if dirty {
-            let frame = scene::build(&SceneInput { mux: &mux, pal: &pal, window_focused: true, preedit: "", scale: 1.0 });
-            cpu::draw(&frame, &mut fonts, &mut scratch, w as i32, h as i32);
+            let mut frame = core.frame();
+            if show_pointer {
+                frame.layers.push(pointer_layer(mx, my, core.pointer, psize));
+            }
+            cpu::draw(&frame, &mut core.fonts, &mut scratch, w as i32, h as i32);
             fb.blit(&scratch, &mut prev, w, h);
             dirty = false;
         }
+        let mfd = mouse.as_ref().map(|m| m.file.as_raw_fd()).unwrap_or(-1);
         let mut pfd = [
             libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: wake_r.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: mfd, events: libc::POLLIN, revents: 0 },
         ];
-        let n = unsafe { libc::poll(pfd.as_mut_ptr(), 2, 1000) };
+        let n = unsafe { libc::poll(pfd.as_mut_ptr(), 3, 1000) };
         if n < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -282,13 +455,32 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
         if pfd[1].revents != 0 {
             let mut sink = [0u8; 256];
             while unsafe { libc::read(wake_r.as_raw_fd(), sink.as_mut_ptr() as *mut libc::c_void, sink.len()) } > 0 {}
-            mux.reap();
-            if mux.is_empty() {
-                break;
-            }
-            dirty = true;
+            core.after_output();
             // coalesce bursts of output (~60 fps)
             std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if pfd[2].revents & libc::POLLIN != 0 {
+            if let Some(m) = mouse.as_mut() {
+                for ev in m.read() {
+                    if ev.dx != 0 || ev.dy != 0 {
+                        mx = (mx + ev.dx).clamp(0, w as i32 - 1);
+                        my = (my + ev.dy).clamp(0, h as i32 - 1);
+                        show_pointer = true;
+                        core.mouse_move(mx, my);
+                        dirty = true;
+                    }
+                    for (b, down) in ev.changes {
+                        if down {
+                            core.mouse_down(b, mx, my);
+                        } else {
+                            core.mouse_up(b, mx, my);
+                        }
+                    }
+                    if ev.wheel != 0 {
+                        core.wheel_lines(-ev.wheel as f64, false);
+                    }
+                }
+            }
         }
         if pfd[0].revents & libc::POLLIN != 0 {
             let n = match stdin.read(&mut buf) {
@@ -296,7 +488,15 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
                 Ok(n) => n,
             };
             let input = &buf[..n];
-            let mut quit = false;
+            show_pointer = false;
+            dirty = true;
+            // menus and dialogs take the keyboard
+            if core.ui.is_open() {
+                for k in parse_keys(input) {
+                    core.key(Some(&k));
+                }
+                continue;
+            }
             let mut i = 0;
             while i < input.len() {
                 let b = input[i];
@@ -304,59 +504,39 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
                     leader_pending = false;
                     let rest = &input[i..];
                     let mut used = 1;
-                    let res = match b {
-                        b'c' => mux.new_tab(),
-                        b'n' => Ok(mux.cycle_tab(1)),
-                        b'p' => Ok(mux.cycle_tab(-1)),
-                        b'1'..=b'9' => Ok(mux.select_tab((b - b'1') as usize)),
-                        b'%' => mux.split(SplitDir::Horizontal),
-                        b'"' => mux.split(SplitDir::Vertical),
-                        b'o' => Ok(mux.cycle_pane(1)),
-                        b'x' => {
-                            if let Some(id) = mux.active_pane_id() {
-                                mux.close_pane(id);
-                            }
-                            Ok(())
-                        }
-                        b'[' | b']' => {
-                            if let Some(p) = mux.active_pane() {
-                                let mut t = p.term.lock().unwrap();
-                                let page = t.rows as isize - 1;
-                                t.scroll_view(if b == b'[' { page } else { -page });
-                            }
-                            Ok(())
-                        }
-                        b'+' | b'=' | b'-' => {
-                            font_px = (font_px + if b == b'-' { -1.0 } else { 1.0 }).clamp(6.0, 64.0);
-                            fonts.set_size(font_px);
-                            mux.set_metrics(metrics(&fb, &fonts, &cfg));
-                            Ok(())
-                        }
-                        b'q' => {
-                            quit = true;
-                            Ok(())
-                        }
+                    match b {
+                        b'c' => core.action(Action::NewTab),
+                        b'n' => core.action(Action::NextTab),
+                        b'p' => core.action(Action::PrevTab),
+                        b'1'..=b'9' => core.action(Action::Tab(b - b'0')),
+                        b'%' => core.action(Action::SplitHorizontal),
+                        b'"' => core.action(Action::SplitVertical),
+                        b'o' => core.action(Action::NextPane),
+                        b'x' => core.action(Action::ClosePane),
+                        b'!' => core.action(Action::DetachPane),
+                        b'&' => core.action(Action::MergeTab),
+                        b'[' => core.action(Action::ScrollPageUp),
+                        b']' => core.action(Action::ScrollPageDown),
+                        b'+' | b'=' => core.action(Action::FontBigger),
+                        b'-' => core.action(Action::FontSmaller),
+                        b'0' => core.action(Action::FontReset),
+                        b',' => core.action(Action::Preferences),
+                        b'?' => core.action(Action::Manual),
+                        b'i' => core.action(Action::About),
+                        b'm' => core.action(Action::Menu),
+                        b'q' => core.action(Action::Quit),
                         0x1b if rest.len() >= 3 && (rest[1] == b'[' || rest[1] == b'O') => {
                             used = 3;
                             match rest[2] {
-                                b'A' => mux.focus_dir(0, -1),
-                                b'B' => mux.focus_dir(0, 1),
-                                b'C' => mux.focus_dir(1, 0),
-                                b'D' => mux.focus_dir(-1, 0),
+                                b'A' => core.action(Action::FocusUp),
+                                b'B' => core.action(Action::FocusDown),
+                                b'C' => core.action(Action::FocusRight),
+                                b'D' => core.action(Action::FocusLeft),
                                 _ => {}
                             }
-                            Ok(())
                         }
-                        x if x == leader => {
-                            if let Some(p) = mux.active_pane() {
-                                p.write(&[leader]);
-                            }
-                            Ok(())
-                        }
-                        _ => Ok(()),
-                    };
-                    if let Err(e) = res {
-                        log::error!("{}", e);
+                        x if x == leader => core.write_active(&[leader]),
+                        _ => {}
                     }
                     i += used;
                     continue;
@@ -368,28 +548,15 @@ pub fn run(cfg: Config, dev: &str, program: String, args: Vec<String>) -> Result
                 }
                 // forward everything up to the next leader byte
                 let end = input[i..].iter().position(|&c| c == leader).map(|p| i + p).unwrap_or(input.len());
-                if let Some(p) = mux.active_pane() {
-                    let app_cursor = {
-                        let mut t = p.term.lock().unwrap();
-                        t.display_offset = 0;
-                        if t.vector.is_some() && !t.tek_active() {
-                            t.vector = None;
-                        }
-                        t.modes.app_cursor
-                    };
-                    let chunk = &input[i..end];
-                    if app_cursor && chunk.len() == 3 && chunk[0] == 0x1b && chunk[1] == b'[' && (b'A'..=b'D').contains(&chunk[2]) {
-                        p.write(&[0x1b, b'O', chunk[2]]);
-                    } else {
-                        p.write(chunk);
-                    }
+                let app_cursor = core.mux.active_pane().map(|p| p.term.lock().unwrap().modes.app_cursor).unwrap_or(false);
+                let chunk = &input[i..end];
+                if app_cursor && chunk.len() == 3 && chunk[0] == 0x1b && chunk[1] == b'[' && (b'A'..=b'D').contains(&chunk[2]) {
+                    core.write_active(&[0x1b, b'O', chunk[2]]);
+                } else {
+                    core.write_active(chunk);
                 }
                 i = end;
             }
-            if quit || mux.is_empty() {
-                break;
-            }
-            dirty = true;
         }
     }
     Ok(())
@@ -404,6 +571,12 @@ mod tests {
         assert_eq!(std::mem::size_of::<VarInfo>(), 160);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<FixInfo>(), 80);
+    }
+
+    #[test]
+    fn console_keys() {
+        let k = parse_keys(b"\x1b[A\x1bq\r\x1b[6~");
+        assert_eq!(k, vec![Key::Named(Named::Up), Key::Named(Named::Escape), Key::Char('q'), Key::Named(Named::Enter), Key::Named(Named::PageDown)]);
     }
 
     #[test]
