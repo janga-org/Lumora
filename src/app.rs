@@ -370,6 +370,7 @@ impl Core {
             _ => None,
         };
         let hover = (self.cursor.0 >= 0 && !self.ui.is_open()).then_some(self.cursor);
+        let fonts = std::cell::RefCell::new(&mut self.fonts);
         let mut f = scene::build(&SceneInput {
             mux: &self.mux,
             pal: &self.pal,
@@ -382,7 +383,9 @@ impl Core {
             matches: self.find.as_ref().filter(|f| Some(f.pane) == self.mux.active_pane_id()).map(|f| f.matches.as_slice()).unwrap_or(&[]),
             current_match: self.find.as_ref().and_then(|f| f.current),
             link: self.link_hover.as_ref().map(|l| (l.0, l.1, l.2, l.3)),
+            fonts: &fonts,
         });
+        drop(fonts);
         let m = self.mux.metrics;
         if let Some(l) = f.layers.first_mut() {
             finish_layer(&mut self.fonts, l, m.cell_w, m.cell_h, self.cfg.ligatures);

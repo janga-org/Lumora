@@ -395,6 +395,34 @@ impl Fonts {
         g
     }
 
+    /// A character for a cell of `cell_w` x `cell_h` pixels, whatever the
+    /// terminal font size (text of Tektronix / ReGIS drawings, which scales
+    /// with the drawing). The bitmap is placed relative to the cell's top-left.
+    pub fn glyph_at(&mut self, c: char, cell_w: f32, cell_h: f32) -> Option<GlyphBitmap> {
+        if c.is_whitespace() || c.is_control() || !(2.0..=1000.0).contains(&cell_h) || !(1.0..=1000.0).contains(&cell_w) {
+            return None;
+        }
+        let ratio = cell_h / self.cell_h.max(1) as f32;
+        let fi = self.font_for(c)?;
+        let font = &self.fonts[fi];
+        let gid = font.glyph_id(c);
+        let px = self.px * ratio;
+        let mut scale = font.pt_to_px_scale(px).unwrap_or(px.into());
+        let adv = font.as_scaled(scale).h_advance(gid);
+        // one cell per character: wide characters are squeezed into it
+        let dx = if adv > cell_w * 1.05 {
+            let fit = cell_w / adv;
+            scale.x *= fit;
+            scale.y *= fit.max(0.6);
+            0.0
+        } else {
+            ((cell_w - adv) / 2.0).max(0.0)
+        };
+        let glyph = gid.with_scale_and_position(scale, point(dx, self.baseline * ratio));
+        let outlined = font.outline_glyph(glyph)?;
+        bitmap(&outlined, false)
+    }
+
     fn render(&mut self, key: GlyphKey) -> Option<GlyphBitmap> {
         let c = key.c;
         if c == ' ' || c == '\u{a0}' || c == '\u{200d}' || ('\u{fe00}'..='\u{fe0f}').contains(&c) {

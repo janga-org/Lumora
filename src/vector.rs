@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use crate::font::GlyphBitmap;
+
 use crate::graphics::ImageData;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,8 +53,8 @@ pub struct Canvas {
     /// Character cell size in canvas units (for text layout).
     pub char_w: f32,
     pub char_h: f32,
-    /// Cached raster: (version, width, height, image)
-    pub raster: Option<(u64, i32, i32, Arc<ImageData>)>,
+    /// Cached raster: (version, width, height, font generation, image)
+    pub raster: Option<(u64, i32, i32, u64, Arc<ImageData>)>,
 }
 
 const MAX_ITEMS: usize = 200_000;
@@ -104,10 +106,14 @@ impl Canvas {
         }
     }
 
-    /// Rasterize the lines (not the text) at `w` x `h` pixels over `bg`.
-    pub fn rasterize(&mut self, w: i32, h: i32, bg: [u8; 3], thickness: f32) -> Arc<ImageData> {
-        if let Some((v, rw, rh, img)) = &self.raster {
-            if *v == self.version && *rw == w && *rh == h {
+    /// Rasterize fills, lines and text at `w` x `h` pixels over `bg`. Text is
+    /// drawn at the canvas scale (one character cell is `char_w` x `char_h`
+    /// units), so it keeps its place among the lines at any window size.
+    /// `glyph(c, cell_w, cell_h)` gives a character's coverage bitmap for a
+    /// cell of that many pixels; `font_gen` changes when the fonts do.
+    pub fn rasterize(&mut self, w: i32, h: i32, bg: [u8; 3], thickness: f32, font_gen: u64, glyph: &mut dyn FnMut(char, f32, f32) -> Option<GlyphBitmap>) -> Arc<ImageData> {
+        if let Some((v, rw, rh, g, img)) = &self.raster {
+            if *v == self.version && *rw == w && *rh == h && *g == font_gen {
                 return img.clone();
             }
         }
@@ -126,9 +132,43 @@ impl Canvas {
         for l in &self.lines {
             stroke(&mut px, w, h, l.x0 * sx, l.y0 * sy, l.x1 * sx, l.y1 * sy, r, l.color);
         }
+        let (gw, gh) = (self.char_w * sx, self.char_h * sy);
+        let mut cache: std::collections::HashMap<char, Option<GlyphBitmap>> = std::collections::HashMap::new();
+        for t in &self.texts {
+            for (k, c) in t.text.chars().enumerate() {
+                if c == ' ' {
+                    continue;
+                }
+                let Some(g) = cache.entry(c).or_insert_with(|| glyph(c, gw, gh)) else { continue };
+                let ox = ((t.x + k as f32 * self.char_w) * sx).round() as i32 + g.left;
+                let oy = (t.y * sy).round() as i32 + g.top;
+                blend_glyph(&mut px, w, h, ox, oy, g, t.color);
+            }
+        }
         let img = crate::graphics::new_image(w as u32, h as u32, px).expect("raster size");
-        self.raster = Some((self.version, w, h, img.clone()));
+        self.raster = Some((self.version, w, h, font_gen, img.clone()));
         img
+    }
+}
+
+/// Draw a coverage bitmap at (`ox`, `oy`) in color `c`, clipped to the image.
+fn blend_glyph(px: &mut [u8], w: i32, h: i32, ox: i32, oy: i32, g: &GlyphBitmap, c: [u8; 3]) {
+    for gy in 0..g.h as i32 {
+        let y = oy + gy;
+        if y < 0 || y >= h {
+            continue;
+        }
+        for gx in 0..g.w as i32 {
+            let x = ox + gx;
+            let a = g.data[(gy * g.w as i32 + gx) as usize] as f32 / 255.0;
+            if x < 0 || x >= w || a == 0.0 {
+                continue;
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for k in 0..3 {
+                px[o + k] = (c[k] as f32 * a + px[o + k] as f32 * (1.0 - a)).round() as u8;
+            }
+        }
     }
 }
 
@@ -832,6 +872,31 @@ mod tests {
     }
 
     #[test]
+    fn text_scales_with_the_drawing() {
+        // text is drawn into the raster with cells sized by the canvas scale
+        let mut cv = Canvas::new(Kind::Regis);
+        let mut r = Regis::new([255; 3]);
+        r.run(b"P[0,0]T'AB'", &mut cv);
+        let mut seen = Vec::new();
+        let mut glyph = |c: char, w: f32, h: f32| {
+            seen.push((c, w, h));
+            Some(GlyphBitmap { left: 0, top: 0, w: 1, h: 1, data: vec![255] })
+        };
+        let img = cv.rasterize(400, 240, [0; 3], 1.0, 0, &mut glyph);
+        // half-size canvas: 9 x 20 unit cells become 4.5 x 10 pixels
+        assert_eq!(seen, vec![('A', 4.5, 10.0), ('B', 4.5, 10.0)]);
+        // A at its cell, B one (scaled) cell to the right
+        let at = |x: usize, y: usize| img.rgba[(y * 400 + x) * 4];
+        let y = cv.texts[0].y as usize / 2;
+        assert_eq!((at(0, y), at(5, y), at(2, y)), (255, 255, 0));
+        // same version, size and fonts: cached; new fonts: drawn again
+        let again = cv.rasterize(400, 240, [0; 3], 1.0, 0, &mut |_, _, _| None);
+        assert!(Arc::ptr_eq(&img, &again));
+        let other = cv.rasterize(400, 240, [0; 3], 1.0, 1, &mut |_, _, _| None);
+        assert!(!Arc::ptr_eq(&img, &other));
+    }
+
+    #[test]
     fn regis_macro_bomb_is_bounded() {
         // a macro that calls itself 40 times per level would make 40^8 calls
         let mut cv = Canvas::new(Kind::Regis);
@@ -897,8 +962,8 @@ mod tests {
         let mut cv = Canvas::new(Kind::Regis);
         let mut r = Regis::new([255, 0, 0]);
         r.run(b"P[0,0]V[800,480]", &mut cv);
-        let a = cv.rasterize(80, 48, [0, 0, 0], 1.0);
-        let b = cv.rasterize(80, 48, [0, 0, 0], 1.0);
+        let a = cv.rasterize(80, 48, [0, 0, 0], 1.0, 0, &mut |_, _, _| None);
+        let b = cv.rasterize(80, 48, [0, 0, 0], 1.0, 0, &mut |_, _, _| None);
         assert_eq!(a.id, b.id);
         assert!(a.rgba[0] > 150 && a.rgba[1] == 0);
     }

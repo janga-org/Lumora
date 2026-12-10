@@ -143,7 +143,7 @@ pub fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
 }
 
-pub struct SceneInput<'a> {
+pub struct SceneInput<'a, 'f> {
     pub mux: &'a Mux,
     pub pal: &'a Palette,
     pub window_focused: bool,
@@ -161,6 +161,9 @@ pub struct SceneInput<'a> {
     pub current_match: Option<usize>,
     /// Link under the pointer (pane, absolute line, columns) to underline.
     pub link: Option<(crate::mux::PaneId, i64, usize, usize)>,
+    /// Fonts, for the text of Tektronix / ReGIS drawings (drawn into their
+    /// raster at the drawing's scale).
+    pub fonts: &'a std::cell::RefCell<&'f mut crate::font::Fonts>,
 }
 
 /// Where a Tektronix / ReGIS canvas of `cw` x `ch` units is drawn inside
@@ -300,7 +303,7 @@ pub fn build(inp: &SceneInput) -> Frame {
             let tek_active = t.tek_active();
             let gin = t.tek_gin();
             let cv = t.vector.as_mut().unwrap();
-            let (vr, s) = vector_rect(*r, m.padding, cv.width, cv.height);
+            let (vr, _) = vector_rect(*r, m.padding, cv.width, cv.height);
             let (dx, dy, dw, dh) = (vr.x, vr.y, vr.w, vr.h);
             if gin {
                 // crosshair at the pointer (or the centre)
@@ -309,18 +312,12 @@ pub fn build(inp: &SceneInput) -> Frame {
                 f.over.push(Quad { x: dx, y: hy, w: dw, h: 1, color: c, radius: 0.0 });
                 f.over.push(Quad { x: hx, y: dy, w: 1, h: dh, color: c, radius: 0.0 });
             }
-            let img = cv.rasterize(dw, dh, dbg, (1.2 * inp.scale).max(1.0));
+            let img = {
+                let mut fonts = inp.fonts.borrow_mut();
+                let gen = fonts.generation;
+                cv.rasterize(dw, dh, dbg, (1.2 * inp.scale).max(1.0), gen, &mut |c, w, h| fonts.glyph_at(c, w, h))
+            };
             f.images.push(ImageDraw { img, x: dx, y: dy, w: dw, h: dh, clip });
-            for tx in &cv.texts {
-                for (k, c) in tx.text.chars().enumerate() {
-                    if c == ' ' {
-                        continue;
-                    }
-                    let gx = dx + ((tx.x + k as f32 * cv.char_w) * s) as i32;
-                    let gy = dy + (tx.y * s) as i32;
-                    f.glyphs.push(GlyphDraw { x: gx, y: gy, key: GlyphKey { c, bold: false, italic: false, gid: 0 }, color: rgba(tx.color) });
-                }
-            }
             let frame_c = [pal.split[0], pal.split[1], pal.split[2], 255];
             for q in [(dx, dy, dw, 1), (dx, dy + dh - 1, dw, 1), (dx, dy, 1, dh), (dx + dw - 1, dy, 1, dh)] {
                 f.over.push(Quad { x: q.0, y: q.1, w: q.2, h: q.3, color: frame_c, radius: 0.0 });
