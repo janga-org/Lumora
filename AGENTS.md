@@ -16,6 +16,7 @@ GPU terminal emulator in Rust for macOS and Linux (x86_64, aarch64, riscv64).
 - `src/gui.rs` winit window, keys, IME, macOS menu bar (muda); `src/fb.rs` Linux framebuffer front end (console keys, ImPS/2 mouse)
 - `src/input.rs` key bindings and xterm input encoding; `src/config.rs` TOML config, themes, save
 - `docs/MANUAL.md` / `docs/MANUAL.ko.md` are embedded in the app as the manual
+- `scripts/` builds (`build-macos.sh`, `build-linux.sh`) and releases (`release.sh`, `package-linux.py`, `publish-release.sh`); `packaging/` icons and macOS bundle files
 
 ## Rules
 - Keep the GPU and CPU renderers visually identical; every draw goes through `scene::Frame`.
@@ -28,6 +29,15 @@ GPU terminal emulator in Rust for macOS and Linux (x86_64, aarch64, riscv64).
 - Documentation exists in English and Korean (`*.md` and `*.ko.md`); update both together.
 - On this Mac run builds and tests through `~/.local/bin/netac-build lumora <command>`.
 - Do not commit `dist/` or `target/`. No push, merge or release without the owner's approval.
+
+## Releases
+1. Raise the version in `Cargo.toml` (and `Cargo.lock`) and in `packaging/macos/Info.plist`
+   (`CFBundleShortVersionString`, and `CFBundleVersion` by one); commit "Release Lumora X.Y.Z: ...".
+2. Tag it: `git tag -a vX.Y.Z -m "Lumora X.Y.Z"`.
+3. `scripts/release.sh X.Y.Z` builds everything into `dist/vX.Y.Z/`: the macOS zip, Ubuntu 24.04
+   `.deb` and `.tar.gz` with `install.sh` for x86_64, aarch64 and riscv64, and `SHA256SUMS.txt`.
+4. With the owner's approval push `main` and the tag to `origin` (Gitea) and `github`, write the
+   notes (English, then Korean, then a "Files" list) and run `scripts/publish-release.sh X.Y.Z notes.md`.
 
 ## AI collaboration
 Codex leads implementation, Claude Code independently reviews, Copilot assists IDE editing and
@@ -51,6 +61,7 @@ PR review. Never claim unrun tests passed. Report changes, evidence, blockers an
 - `src/gui.rs` winit 창·키·입력기·맥 메뉴 막대(muda); `src/fb.rs` 리눅스 프레임버퍼 (콘솔 키, ImPS/2 마우스)
 - `src/input.rs` 단축키와 xterm 입력 변환; `src/config.rs` TOML 설정, 테마, 저장
 - `docs/MANUAL.md` / `docs/MANUAL.ko.md` 는 앱 안 매뉴얼로 들어갑니다
+- `scripts/` 빌드(`build-macos.sh`, `build-linux.sh`)와 릴리스(`release.sh`, `package-linux.py`, `publish-release.sh`); `packaging/` 아이콘과 맥 앱 파일
 
 ### 규칙
 - GPU 와 CPU 렌더러의 결과는 똑같아야 하며, 모든 그리기는 `scene::Frame` 을 거칩니다.
@@ -63,6 +74,15 @@ PR review. Never claim unrun tests passed. Report changes, evidence, blockers an
 - 문서는 영어와 한국어(`*.md`, `*.ko.md`) 두 벌이며 함께 고칩니다.
 - 이 맥에서는 빌드·테스트를 `~/.local/bin/netac-build lumora <명령>` 으로 실행합니다.
 - `dist/`, `target/` 은 커밋하지 않습니다. 푸시·병합·배포는 주인의 승인 후에만 합니다.
+
+### 릴리스
+1. `Cargo.toml`(과 `Cargo.lock`), `packaging/macos/Info.plist` 의 버전을 올립니다
+   (`CFBundleShortVersionString`, `CFBundleVersion` 은 1 증가). "Release Lumora X.Y.Z: ..." 로 커밋합니다.
+2. 태그를 붙입니다: `git tag -a vX.Y.Z -m "Lumora X.Y.Z"`.
+3. `scripts/release.sh X.Y.Z` 가 `dist/vX.Y.Z/` 에 모든 파일을 만듭니다: 맥 zip, Ubuntu 24.04 `.deb`,
+   `install.sh` 가 든 `.tar.gz` (x86_64 · aarch64 · riscv64), `SHA256SUMS.txt`.
+4. 주인의 승인을 받아 `main` 과 태그를 `origin`(Gitea)과 `github` 에 푸시하고, 릴리스 노트(영어, 한국어,
+   "Files" 목록 순)를 쓴 뒤 `scripts/publish-release.sh X.Y.Z notes.md` 를 실행합니다.
 
 ### AI 협업
 구현은 Codex, 독립 검토는 Claude Code, IDE 편집과 PR 검토 보조는 Copilot 이 맡습니다.
