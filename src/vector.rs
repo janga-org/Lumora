@@ -235,8 +235,17 @@ fn stroke(px: &mut [u8], w: i32, h: i32, x0: f32, y0: f32, x1: f32, y1: f32, r: 
     let maxy = (y0.max(y1) + r + 1.0).ceil().min(h as f32 - 1.0) as i32;
     let (dx, dy) = (x1 - x0, y1 - y0);
     let len2 = dx * dx + dy * dy;
+    // Pixels within reach of the line lie within `half` (in x) of the line
+    // through it, so each row only tests that span, not the whole box.
+    let half = if dy.abs() > 1e-6 { (r + 1.5) * len2.sqrt() / dy.abs() + 1.0 } else { f32::INFINITY };
     for y in miny..=maxy {
-        for x in minx..=maxx {
+        let (mut x_lo, mut x_hi) = (minx, maxx);
+        if half.is_finite() {
+            let xc = x0 + (y as f32 + 0.5 - y0) * dx / dy;
+            x_lo = x_lo.max((xc - half).floor() as i32);
+            x_hi = x_hi.min((xc + half).ceil() as i32);
+        }
+        for x in x_lo..=x_hi {
             let (pxf, pyf) = (x as f32 + 0.5, y as f32 + 0.5);
             let t = if len2 > 0.0 { (((pxf - x0) * dx + (pyf - y0) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
             let (qx, qy) = (x0 + t * dx - pxf, y0 + t * dy - pyf);
@@ -897,6 +906,46 @@ mod tests {
     }
 
     #[test]
+    fn stroke_matches_full_box_test() {
+        // reference: test every pixel of the bounding box
+        fn slow(px: &mut [u8], w: i32, h: i32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) {
+            let (dx, dy) = (x1 - x0, y1 - y0);
+            let len2 = dx * dx + dy * dy;
+            for y in 0..h {
+                for x in 0..w {
+                    let (pxf, pyf) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let t = if len2 > 0.0 { (((pxf - x0) * dx + (pyf - y0) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    let (qx, qy) = (x0 + t * dx - pxf, y0 + t * dy - pyf);
+                    let cov = (r + 0.5 - (qx * qx + qy * qy).sqrt()).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let o = ((y * w + x) * 4) as usize;
+                        px[o] = (255.0 * cov + px[o] as f32 * (1.0 - cov)).round() as u8;
+                    }
+                }
+            }
+        }
+        let (w, h) = (97, 61);
+        let mut seed = 7u32;
+        let mut rnd = |m: f32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * m - 10.0
+        };
+        let mut segs = vec![(5.0, 5.0, 90.0, 5.2), (40.0, 2.0, 40.3, 58.0), (30.0, 30.0, 30.0, 30.0), (-20.0, 70.0, 120.0, -15.0)];
+        for _ in 0..200 {
+            segs.push((rnd(117.0), rnd(81.0), rnd(117.0), rnd(81.0)));
+        }
+        for r in [0.5, 0.6, 1.0, 2.5] {
+            let (mut a, mut b) = (vec![0u8; (w * h * 4) as usize], vec![0u8; (w * h * 4) as usize]);
+            for &(x0, y0, x1, y1) in &segs {
+                stroke(&mut a, w, h, x0, y0, x1, y1, r, [255, 0, 0]);
+                slow(&mut b, w, h, x0, y0, x1, y1, r);
+            }
+            let red = |v: &[u8]| v.iter().step_by(4).copied().collect::<Vec<u8>>();
+            assert!(red(&a) == red(&b), "radius {r}");
+        }
+    }
+
+    #[test]
     fn regis_macro_bomb_is_bounded() {
         // a macro that calls itself 40 times per level would make 40^8 calls
         let mut cv = Canvas::new(Kind::Regis);
@@ -968,3 +1017,4 @@ mod tests {
         assert!(a.rgba[0] > 150 && a.rgba[1] == 0);
     }
 }
+

@@ -382,6 +382,10 @@ impl Fonts {
                 _ => None,
             }
         });
+        // emoji images are large: keep a few thousand
+        if self.color_cache.len() >= 2048 {
+            self.color_cache.clear();
+        }
         self.color_cache.insert(c, r.clone());
         r
     }
@@ -391,6 +395,11 @@ impl Fonts {
             return g.clone();
         }
         let g = self.render(key).map(Arc::new);
+        // a program can print every character there is: start over past a
+        // limit (bitmaps are cheap to draw again)
+        if self.cache.len() >= 32_768 {
+            self.cache.clear();
+        }
         self.cache.insert(key, g.clone());
         g
     }

@@ -98,7 +98,11 @@ struct Atlas {
 struct ImageTex {
     bind: wgpu::BindGroup,
     last_used: u64,
+    bytes: usize,
 }
+
+/// Texture memory kept for images not on screen this frame.
+const IMAGE_TEX_BUDGET: usize = 256 * 1024 * 1024;
 
 pub struct GpuRenderer {
     surface: wgpu::Surface<'static>,
@@ -368,7 +372,7 @@ impl GpuRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.linear) },
             ],
         });
-        self.images.insert(img.id, ImageTex { bind, last_used: self.frame_no });
+        self.images.insert(img.id, ImageTex { bind, last_used: self.frame_no, bytes: img.rgba.len() });
     }
 
     fn quad_inst(&self, q: &crate::scene::Quad) -> Inst {
@@ -525,9 +529,23 @@ impl super::Renderer for GpuRenderer {
         self.queue.submit(Some(enc.finish()));
         output.present();
 
-        // Drop textures of images not shown for a while.
+        // Drop textures of images not shown for a while, and the least
+        // recently shown ones while they take more than the budget (a
+        // changing drawing or animation makes a new texture every frame).
         let now = self.frame_no;
         self.images.retain(|_, t| now - t.last_used < 300);
+        let mut total: usize = self.images.values().map(|t| t.bytes).sum();
+        if total > IMAGE_TEX_BUDGET {
+            let mut old: Vec<(u64, u64, usize)> = self.images.iter().filter(|(_, t)| t.last_used < now).map(|(id, t)| (t.last_used, *id, t.bytes)).collect();
+            old.sort_unstable();
+            for (_, id, bytes) in old {
+                if total <= IMAGE_TEX_BUDGET {
+                    break;
+                }
+                self.images.remove(&id);
+                total -= bytes;
+            }
+        }
         let _ = &self.nearest;
     }
 

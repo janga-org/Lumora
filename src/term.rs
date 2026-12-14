@@ -650,7 +650,12 @@ impl Terminal {
                 }
             }
             State::EscInter => match b {
-                0x20..=0x2f => self.inter.push(b),
+                0x20..=0x2f => {
+                    // real sequences have one or two; keep a few at most
+                    if self.inter.len() < 4 {
+                        self.inter.push(b);
+                    }
+                }
                 0x30..=0x7e => {
                     self.state = State::Ground;
                     self.esc_dispatch(b);
@@ -2086,6 +2091,17 @@ mod tests {
         let mut t = Terminal::new(10, 5, 0);
         t.feed(b"\x1b[3;4H\x1b[6n");
         assert_eq!(t.output, b"\x1b[3;4R");
+    }
+
+    #[test]
+    fn esc_intermediates_are_bounded() {
+        let mut t = Terminal::new(10, 3, 0);
+        let mut s = b"\x1b".to_vec();
+        s.extend(std::iter::repeat_n(b' ', 100_000));
+        s.extend(b"Fok");
+        t.feed(&s);
+        assert!(t.inter.capacity() < 64);
+        assert_eq!(line(&t, 0), "ok");
     }
 
     #[test]
